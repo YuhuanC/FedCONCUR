@@ -1,0 +1,15 @@
+# RStudio local files
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+
+# macOS
+.DS_Store
+
+# R package check and build files
+*.Rcheck/
+*.tar.gz
+
+# Temporary files
+.Rproj.user
