@@ -51,21 +51,36 @@ be created inside the current working directory (getwd()). For example,
 "study1" will create ~/study1 directory.}
 }
 \value{
-A list object. Each element is itself a list corresponding to one or
-more chromosomes specified in \code{chr} and contains:
+A nested list of chromosome-specific summary statistics.
+Each chromosome contains one or both of the named elements
+\code{DEL} and \code{DUP}, depending on which CNV types
+satisfy their respective frequency cutoffs.
+Each event-specific element contains:
 \describe{
-\item{grid}{A vector of the grid boundaries.}
-\item{SSA}{The score statistic for group A.}
-\item{SSB}{The score statistic for group B.}
-\item{HAHA}{An 2L x 2L matrix.}
-\item{HAHB}{An 2L x 2L matrix.}
-\item{HBHB}{An 2L x 2L matrix.}
-\item{HAX}{An 2L x p matrix of H_A x.}
-\item{HBX}{An 2L x p matrix of H_B x.}
+\item{grid}{A vector of genomic grid boundaries.}
+\item{SSA}{The score statistics for group A.}
+\item{SSB}{The score statistics for group B.}
+\item{HAHA}{A \eqn{2L \times 2L} covariance matrix.}
+\item{HAHB}{A \eqn{2L \times 2L} cross-covariance matrix.}
+\item{HBHB}{A \eqn{2L \times 2L} covariance matrix.}
+\item{HAX}{A \eqn{2L \times p} matrix of \eqn{H_A^T X}.}
+\item{HBX}{A \eqn{2L \times p} matrix of \eqn{H_B^T X}.}
 }
+where \eqn{L} is the number of genomic fragments and \eqn{p}
+is the number of covariates in the design matrix.
+
+The returned list also has an \code{SS_info} attribute containing
+chromosome-level association test results.
 }
 \description{
 Estimate the summary statistic and variance components for each chromosome.
+}
+\details{
+CNV deletions (DEL) and duplications (DUP) are processed separately.
+For each chromosome, summary statistics are generated only for
+CNV types that satisfy their respective frequency cutoffs.
+A chromosome may therefore contain DEL statistics, DUP statistics,
+or both. CNV types that do not meet the cutoff are omitted.
 }
 \examples{
 # Load example data

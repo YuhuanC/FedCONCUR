@@ -658,28 +658,59 @@
 #' @return A list object containing two lists: "DUP" and "DEL", each list contains
 #' the output of .subscoreProcedure.
 #' @keywords internal
+
 .scoreProcedure <- function(cnvData, cutoff.dup, cutoff.del,
                             y, X, phenoType = c("bin", "cont"),
                             use.big.memory, save_dir.dup, save_dir.del) {
 
-  # generate boundary points of coarsened grid
-  L <- .defineGrid(cnvData)
+  for (cutoff in list(cutoff.dup, cutoff.del)) {
+    if (!is.numeric(cutoff) ||
+        length(cutoff) != 1L ||
+        is.na(cutoff) ||
+        !is.finite(cutoff)) {
+      stop("`cutoff` must be a scalar finite numeric value.",
+           call. = FALSE)
+    }
+  }
+  # Identify event types using the same cutoff rules
+  # as .subscoreProcedure()
+  has_dup <- any(cnvData$TYPE > cutoff.dup + 1e-8)
+  has_del <- any(cnvData$TYPE < cutoff.del - 1e-8)
 
-  # match coarsened grid units to event records
+  if (!has_dup && !has_del) {
+    stop("No DEL or DUP events satisfy the specified cutoffs.",
+         call. = FALSE)
+  }
+
+  # Preserve the original common grid definition
+  L <- .defineGrid(cnvData)
   M <- .matchGrid(cnvData, L)
 
-  res_DUP <- .subscoreProcedure(L, M, cutoff.dup,
-                                y, X, phenoType, event = "dup",
-                                use.big.memory, save_dir.dup)
+  res <- list()
 
-  res_DEL <- .subscoreProcedure(L, M, cutoff.del,
-                                y, X, phenoType, event = "del",
-                                use.big.memory, save_dir.del)
+  if (has_dup) {
+    res$DUP <- .subscoreProcedure(
+      L, M, cutoff.dup,
+      y, X, phenoType,
+      event = "dup",
+      use.big.memory = use.big.memory,
+      save_dir = save_dir.dup
+    )
+  }
 
-  list("DUP" = res_DUP,
-       "DEL" = res_DEL)
+  if (has_del) {
+    res$DEL <- .subscoreProcedure(
+      L, M, cutoff.del,
+      y, X, phenoType,
+      event = "del",
+      use.big.memory = use.big.memory,
+      save_dir = save_dir.del
+    )
+  }
 
+  res
 }
+
 
 #' Compute Test statistics
 #'
@@ -800,16 +831,33 @@
   phenoData <- phenoData[order(phenoData$ID), ]
   covData <- covData[order(covData$ID), ]
 
-  chr_in_data <- cnvData$CHR |> unique() |> sort()
 
-  if (chr == "all") {
+  chr_in_data <- sort(unique(cnvData$CHR))
+
+  if (is.character(chr) && length(chr) == 1L &&
+      !is.na(chr) && chr == "all") {
+
     chr <- chr_in_data
+
   } else {
-    if (any(!(chr %in% chr_in_data))) {
-      stop(chr[!chr %in% chr_in_data], " are not present in `cnvData`",
+
+    if (!is.numeric(chr) || length(chr) == 0L ||
+        anyNA(chr) || any(chr != floor(chr))) {
+      stop("`chr` must be 'all' or a vector of chromosome numbers.",
            call. = FALSE)
     }
-    chr <- chr |> unique() |> sort()
+
+    missing_chr <- setdiff(chr, chr_in_data)
+
+    if (length(missing_chr) > 0L) {
+      stop(
+        "Chromosome(s) not present in `cnvData`: ",
+        paste(missing_chr, collapse = ", "),
+        call. = FALSE
+      )
+    }
+
+    chr <- sort(unique(chr))
   }
 
   # fit phenotype model
@@ -853,9 +901,14 @@
                                  use.big.memory = use.big.memory,
                                  save_dir.dup = chr_dir.dup,
                                  save_dir.del = chr_dir.del)
-    # save SS for later share
-    .save_chr_stats(chr_stats$DUP, use.big.memory, chr_dir.dup)
-    .save_chr_stats(chr_stats$DEL, use.big.memory, chr_dir.del)
+
+    if (!is.null(chr_stats$DUP)) {
+      .save_chr_stats(chr_stats$DUP, use.big.memory, chr_dir.dup)
+    }
+
+    if (!is.null(chr_stats$DEL)) {
+      .save_chr_stats(chr_stats$DEL, use.big.memory, chr_dir.del)
+    }
 
     res[[chr_name]] <- chr_stats
   }
@@ -909,28 +962,201 @@
 
 }
 
-.calc_pvalue  <- function(ts, ss){
-  phi <- .phiDELDUP(ss$DEL, ss$DUP)
+# Assemble the worker-level covariance matrix using chunked FBM access.
+# Supports single-event and combined DEL/DUP covariance blocks.
+# Does not modify the original summary-statistic backing files.
+.combineBlocksWorkerFBM <- function(blocks, grid,
+                                    chunk_size = 100L) {
 
-  Phi <- .combineBlocks(phi, ss$DEL$grid)
+  L <- nrow(blocks$HAHA)
+
+  base_w <- sqrt(diff(grid))
+
+  if (L %% length(base_w) != 0L) {
+    stop("Covariance dimensions are incompatible with grid.")
+  }
+
+  w <- rep(base_w, times = L / length(base_w))
+
+  stopifnot(
+    all(vapply(
+      blocks[c("HAHA", "HAHB", "HBHB")],
+      function(x) {
+        identical(as.integer(dim(x)), c(L, L))
+      },
+      logical(1)
+    ))
+  )
+
+  active_A <- rep(FALSE, L)
+  active_B <- rep(FALSE, L)
+
+  # Identify nonzero columns of HAHA, HAHB, HBHB
+  # and nonzero rows of HAHB.
+  for (j in seq.int(1L, L, by = chunk_size)) {
+    cols <- j:min(j + chunk_size - 1L, L)
+
+    for (i in seq.int(1L, L, by = chunk_size)) {
+      rows <- i:min(i + chunk_size - 1L, L)
+
+      AA <- blocks$HAHA[rows, cols, drop = FALSE]
+      AB <- blocks$HAHB[rows, cols, drop = FALSE]
+      BB <- blocks$HBHB[rows, cols, drop = FALSE]
+
+      active_A[cols] <- active_A[cols] |
+        colSums(abs(AA) > 1e-15) > 0
+
+      active_A[rows] <- active_A[rows] |
+        rowSums(abs(AB) > 1e-15) > 0
+
+      active_B[cols] <- active_B[cols] |
+        colSums(abs(AB) > 1e-15) > 0 |
+        colSums(abs(BB) > 1e-15) > 0
+    }
+  }
+
+  idx_A <- which(active_A)
+  idx_B <- which(active_B)
+
+  nA <- length(idx_A)
+  nB <- length(idx_B)
+  n <- nA + nB
+
+  if (n == 0L) {
+    stop("All covariance components are zero.",
+         call. = FALSE)
+  }
+
+  Phi <- bigstatsr::FBM(
+    nrow = n,
+    ncol = n,
+    type = "double",
+    init = 0
+  )
+
+  copy_block <- function(source, row_idx, col_idx,
+                         row_offset, col_offset,
+                         transpose = FALSE) {
+
+    if (!length(row_idx) || !length(col_idx)) {
+      return(invisible(NULL))
+    }
+
+    for (i in seq.int(1L, length(row_idx),
+                      by = chunk_size)) {
+
+      ir <- i:min(i + chunk_size - 1L, length(row_idx))
+      rr <- row_idx[ir]
+
+      for (j in seq.int(1L, length(col_idx),
+                        by = chunk_size)) {
+
+        jc <- j:min(j + chunk_size - 1L, length(col_idx))
+        cc <- col_idx[jc]
+
+        block <- source[rr, cc, drop = FALSE]
+        block <- sweep(block, 1L, w[rr], `*`)
+        block <- sweep(block, 2L, w[cc], `*`)
+
+        if (transpose) {
+          Phi[col_offset + jc, row_offset + ir] <-
+            t(block)
+        } else {
+          Phi[row_offset + ir, col_offset + jc] <-
+            block
+        }
+      }
+    }
+
+    invisible(NULL)
+  }
+
+  copy_block(blocks$HAHA, idx_A, idx_A, 0L, 0L)
+  copy_block(blocks$HAHB, idx_A, idx_B, 0L, nA)
+  copy_block(blocks$HAHB, idx_A, idx_B, 0L, nA,
+             transpose = TRUE)
+  copy_block(blocks$HBHB, idx_B, idx_B, nA, nA)
+
+  Phi
+}
+
+
+
+.calc_pvalue <- function(ts, ss) {
+
+  has_del <- !is.null(ss$DEL)
+  has_dup <- !is.null(ss$DUP)
+
+  if (!has_del && !has_dup) {
+    stop("No DEL or DUP summary statistics available.",
+         call. = FALSE)
+  }
+
+  phi <- if (has_del && has_dup) {
+    .phiDELDUP(ss$DEL, ss$DUP)
+  } else if (has_del) {
+    ss$DEL
+  } else {
+    ss$DUP
+  }
+
+  grid <- if (has_del) ss$DEL$grid else ss$DUP$grid
+
+  if (inherits(phi$HAHA, "FBM")) {
+
+    Phi <- .combineBlocksWorkerFBM(phi, grid)
+
+  } else {
+
+    for (nm in c("HAHA", "HAHB", "HBHB")) {
+      phi[[nm]] <- methods::as(
+        methods::as(phi[[nm]], "generalMatrix"),
+        "CsparseMatrix"
+      )
+    }
+
+    Phi <- .combineBlocks(phi, grid)
+  }
 
   ee_worker <- .eigen(Phi)
 
-  .getPValues(q = ts, lambda = ee_worker, method = "worker")
-
+  .getPValues(
+    q = ts,
+    lambda = ee_worker,
+    method = "worker"
+  )
 }
 
 
 .calculate_tests_from_SS <- function(ss) {
+
   do.call(
     rbind,
     lapply(names(ss), function(chr_name) {
+
       chr_ss <- ss[[chr_name]]
 
-      test_stat <- sum(.computeTS(chr_ss$DUP$SSA, chr_ss$DUP$grid),
-                       .computeTS(chr_ss$DUP$SSB, chr_ss$DUP$grid),
-                       .computeTS(chr_ss$DEL$SSA, chr_ss$DEL$grid),
-                       .computeTS(chr_ss$DEL$SSB, chr_ss$DEL$grid))
+      available_types <- Filter(
+        function(type) !is.null(chr_ss[[type]]),
+        c("DUP", "DEL")
+      )
+
+      if (length(available_types) == 0L) {
+        stop("No CNV event types available for ", chr_name,
+             call. = FALSE)
+      }
+
+      test_stat <- sum(vapply(
+        available_types,
+        function(type) {
+          event_ss <- chr_ss[[type]]
+
+          .computeTS(event_ss$SSA, event_ss$grid) +
+            .computeTS(event_ss$SSB, event_ss$grid)
+        },
+        numeric(1)
+      ))
+
       p_value <- .calc_pvalue(test_stat, chr_ss)
 
       data.frame(
@@ -944,10 +1170,16 @@
   )
 }
 
+
 #' Procedure for Estimating Score Statistic and Covariance Matrix Components
 #'
 #' Estimate the summary statistic and variance components for each chromosome.
-#'
+#' @details
+#' CNV deletions (DEL) and duplications (DUP) are processed separately.
+#' For each chromosome, summary statistics are generated only for
+#' CNV types that satisfy their respective frequency cutoffs.
+#' A chromosome may therefore contain DEL statistics, DUP statistics,
+#' or both. CNV types that do not meet the cutoff are omitted.
 #' @param cnvData A data.frame object. The CNV event data.
 #' @param phenoData A data.frame object. The phenotype data.
 #' @param cutoff.dup A numeric scalar. The cutoff at which TYPE values are deemed
@@ -971,18 +1203,26 @@
 #'   be created inside the current working directory (getwd()). For example,
 #'   "study1" will create ~/study1 directory.
 #'
-#' @return A list object. Each element is itself a list corresponding to one or
-#' more chromosomes specified in `chr` and contains:
+#' @return A nested list of chromosome-specific summary statistics.
+#' Each chromosome contains one or both of the named elements
+#' \code{DEL} and \code{DUP}, depending on which CNV types
+#' satisfy their respective frequency cutoffs.
+#' Each event-specific element contains:
 #'   \describe{
-#'     \item{grid}{A vector of the grid boundaries.}
-#'     \item{SSA}{The score statistic for group A.}
-#'     \item{SSB}{The score statistic for group B.}
-#'     \item{HAHA}{An 2L x 2L matrix.}
-#'     \item{HAHB}{An 2L x 2L matrix.}
-#'     \item{HBHB}{An 2L x 2L matrix.}
-#'     \item{HAX}{An 2L x p matrix of H_A x.}
-#'     \item{HBX}{An 2L x p matrix of H_B x.}
+#'     \item{grid}{A vector of genomic grid boundaries.}
+#'     \item{SSA}{The score statistics for group A.}
+#'     \item{SSB}{The score statistics for group B.}
+#'     \item{HAHA}{A \eqn{2L \times 2L} covariance matrix.}
+#'     \item{HAHB}{A \eqn{2L \times 2L} cross-covariance matrix.}
+#'     \item{HBHB}{A \eqn{2L \times 2L} covariance matrix.}
+#'     \item{HAX}{A \eqn{2L \times p} matrix of \eqn{H_A^T X}.}
+#'     \item{HBX}{A \eqn{2L \times p} matrix of \eqn{H_B^T X}.}
 #'   }
+#' where \eqn{L} is the number of genomic fragments and \eqn{p}
+#' is the number of covariates in the design matrix.
+#'
+#' The returned list also has an \code{SS_info} attribute containing
+#' chromosome-level association test results.
 #' @export
 #' @examples
 #' # Load example data
@@ -1114,7 +1354,7 @@ save_res <- function(res, save_dir){
 
     for (cnv_type in c("DUP", "DEL")) {
 
-      if (!cnv_type %in% names(chr_res)) next
+      if (is.null(chr_res[[cnv_type]])) next
 
       stats <- chr_res[[cnv_type]]
 
