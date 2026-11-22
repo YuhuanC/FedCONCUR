@@ -389,6 +389,132 @@ test_that("FedCONCUR works",{
   expect_error(FedCONCUR(NULL))
 })
 
+
+test_that("FedCONCUR handles missing CNV event types", {
+
+  library(Matrix)
+
+  # Construct valid study-specific summary statistics
+  make_stats <- function(grid, scores) {
+    n <- length(grid) - 1L
+
+    list(
+      grid = grid,
+      SSA = scores,
+      SSB = rep(0, n),
+      HAHA = Diagonal(n, x = rep(2, n)),
+      HAHB = Matrix(0, n, n, sparse = TRUE),
+      HBHB = Diagonal(n, x = rep(1, n)),
+      HAX = Matrix(0, n, 1, sparse = TRUE),
+      HBX = Matrix(0, n, 1, sparse = TRUE)
+    )
+  }
+
+  study1 <- list(
+    DEL = make_stats(c(100, 200, 300), c(1, 2)),
+    DUP = make_stats(c(100, 200, 300), c(2, 1))
+  )
+
+  study2 <- list(
+    DEL = make_stats(c(100, 200, 300), c(2, 1)),
+    DUP = make_stats(c(100, 200, 300), c(1, 3))
+  )
+
+  # Independently calculate the expected result for
+  # one event type using the existing helper functions
+  expected_single_event <- function(s1, s2) {
+
+    grid <- sort(unique(c(s1$grid, s2$grid)))
+
+    aligned <- lapply(
+      list(s1, s2),
+      .alignStudyToMeta,
+      meta.grid = grid
+    )
+
+    aligned$meta <- list()
+
+    aligned <- .computeTSMeta(aligned, grid)
+    aligned <- .sumHAHA(aligned)
+    aligned <- .sumHAHB(aligned)
+    aligned <- .sumHBHB(aligned)
+    aligned <- .rmStudies(aligned)
+
+    Phi <- .combineBlocks(aligned$meta, grid)
+
+    .getPValues(
+      q = aligned$meta$TS,
+      lambda = .eigen.Matrix(Phi),
+      method = "meta"
+    )
+  }
+
+  # Case 1: Both studies have DEL only
+  expected_del <- expected_single_event(
+    study1$DEL, study2$DEL
+  )
+
+  result_del <- FedCONCUR(
+    list(DEL = study1$DEL),
+    list(DEL = study2$DEL)
+  )
+
+  expect_equal(result_del, expected_del)
+
+  # Case 2: Both studies have DUP only
+  expected_dup <- expected_single_event(
+    study1$DUP, study2$DUP
+  )
+
+  result_dup <- FedCONCUR(
+    list(DUP = study1$DUP),
+    list(DUP = study2$DUP)
+  )
+
+  expect_equal(result_dup, expected_dup)
+
+  # Case 3: Study 1 has both types,
+  # Study 2 has DEL only
+  result_mixed <- FedCONCUR(
+    study1,
+    list(DEL = study2$DEL)
+  )
+
+  expect_named(result_mixed, c("davies", "liu"))
+  expect_true(all(is.finite(result_mixed)))
+  expect_true(all(result_mixed >= 0 & result_mixed <= 1))
+
+  # Study order should not change the result
+  expect_equal(
+    result_mixed,
+    FedCONCUR(list(DEL = study2$DEL), study1),
+    tolerance = 1e-8
+  )
+
+  # Case 4: Study 1 has DEL only,
+  # Study 2 has DUP only
+  result_separate <- FedCONCUR(
+    list(DEL = study1$DEL),
+    list(DUP = study2$DUP)
+  )
+
+  expect_named(result_separate, c("davies", "liu"))
+  expect_true(all(is.finite(result_separate)))
+  expect_true(all(result_separate >= 0 & result_separate <= 1))
+
+  # Case 5: No valid event type
+  expect_error(
+    FedCONCUR(list(), list(DEL = study2$DEL)),
+    "DEL and/or DUP"
+  )
+
+  # Case 6: Only one study
+  expect_error(
+    FedCONCUR(list(DEL = study1$DEL)),
+    "At least two studies"
+  )
+})
+
 test_that("load_chr_stats works with in-memory mode", {
   tmp <- withr::local_tempdir()
   chr_name <- "chr1"
@@ -515,3 +641,74 @@ test_that("load_chr_stats works with big-memory mode", {
   expect_s4_class(reloaded$DUP$HAHA, "FBM")
   expect_s4_class(reloaded$DUP$HBX, "FBM")
 })
+
+
+test_that("load_chr_stats handles missing CNV event types", {
+
+  library(Matrix)
+
+  tmp <- withr::local_tempdir()
+
+  make_stats <- function() {
+    list(
+      grid = c(100, 200, 300),
+      SSA = c(1, 2),
+      SSB = c(0, 1),
+      HAHA = Diagonal(2, x = c(2, 3)),
+      HAHB = Matrix(0, 2, 2, sparse = TRUE),
+      HBHB = Diagonal(2, x = c(1, 2)),
+      HAX = Matrix(0, 2, 1, sparse = TRUE),
+      HBX = Matrix(0, 2, 1, sparse = TRUE)
+    )
+  }
+
+  # Case 1: DEL only
+  del_stats <- make_stats()
+
+  .save_chr_stats(
+    del_stats,
+    use.big.memory = FALSE,
+    file.path(tmp, "chr1", "DEL")
+  )
+
+  loaded_del <- load_chr_stats(
+    chr_name = "chr1",
+    save_dir = tmp,
+    use.big.memory = FALSE
+  )
+
+  expect_named(loaded_del, "DEL")
+  expect_equal(loaded_del$DEL, del_stats)
+  expect_null(loaded_del$DUP)
+
+  # Case 2: DUP only
+  dup_stats <- make_stats()
+
+  .save_chr_stats(
+    dup_stats,
+    use.big.memory = FALSE,
+    file.path(tmp, "chr2", "DUP")
+  )
+
+  loaded_dup <- load_chr_stats(
+    chr_name = "chr2",
+    save_dir = tmp,
+    use.big.memory = FALSE
+  )
+
+  expect_named(loaded_dup, "DUP")
+  expect_equal(loaded_dup$DUP, dup_stats)
+  expect_null(loaded_dup$DEL)
+
+  # Case 3: Both event types missing
+  dir.create(file.path(tmp, "chr3"))
+
+  expect_error(
+    load_chr_stats(
+      chr_name = "chr3",
+      save_dir = tmp
+    ),
+    "No DEL or DUP directories"
+  )
+})
+

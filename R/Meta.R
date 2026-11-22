@@ -239,55 +239,100 @@
 #' res_p <- FedCONCUR(s1_SS$chr1, s2_SS$chr1)
 #' res_p
 #' @export
+
 FedCONCUR <- function(...) {
 
   meta.data <- list(...)
-  stopifnot(
-    "`meta.data` must be a list of lists of summary statistics in Worker-Output form" =
-      is.list(meta.data) &&
-      all(
-        vapply(meta.data, function(x) {
-          all(c("DUP", "DEL") %in% names(x)) &&
-          is.list(x$DUP) &&
-            all(c("grid", "SSA", "SSB", "HAHA", "HAHB", "HBHB", "HAX", "HBX") %in% names(x$DUP)) &&
-            is.list(x$DEL) &&
-            all(c("grid", "SSA", "SSB", "HAHA", "HAHB", "HBHB", "HAX", "HBX") %in% names(x$DEL))
-        }, logical(1))
-      ),
-    "`meta.data` must contain summary statistics of more than one study" =
-      length(meta.data) > 1L
+
+  required_fields <- c(
+    "grid", "SSA", "SSB",
+    "HAHA", "HAHB", "HBHB", "HAX", "HBX"
   )
 
-  # split the data by DEL/DUP
-  meta <- list()
-  meta$DEL <- lapply(meta.data, "[[", "DEL")
-  meta$DUP <- lapply(meta.data, "[[", "DUP")
-  rm(meta.data)
+  valid_study <- function(x) {
+    if (!is.list(x)) return(FALSE)
 
-  meta_grid <- lapply(meta$DEL, "[[", "grid") |> unlist() |> unique() |> sort()
+    types <- intersect(c("DEL", "DUP"), names(x))
+    if (length(types) == 0L) return(FALSE)
 
-  for (i in 1L:2L) {
-
-    meta[[i]] <- lapply(meta[[i]], .alignStudyToMeta, meta.grid = meta_grid)
-
-    meta[[i]]$meta <- list()
-
-    meta[[i]] <- .computeTSMeta(meta[[i]], meta_grid)
-    meta[[i]] <- .sumHAHA(meta[[i]])
-    meta[[i]] <- .sumHAHB(meta[[i]])
-    meta[[i]] <- .sumHBHB(meta[[i]])
-    meta[[i]] <- .rmStudies(meta[[i]])
+    all(vapply(types, function(type) {
+      is.list(x[[type]]) &&
+        all(required_fields %in% names(x[[type]]))
+    }, logical(1)))
   }
-  TSmeta <- meta$DEL$meta$TS + meta$DUP$meta$TS
-  meta <- .combineDELDUP(meta$DEL, meta$DUP)
 
-  Phi <- .combineBlocks(meta$meta, meta_grid)
+  stopifnot(
+    "At least two studies are required" =
+      length(meta.data) > 1L,
+    "Each study must contain valid DEL and/or DUP statistics" =
+      all(vapply(meta.data, valid_study, logical(1)))
+  )
+
+  # Collect available event types across studies
+  meta <- lapply(c("DEL", "DUP"), function(type) {
+    Filter(
+      Negate(is.null),
+      lapply(meta.data, `[[`, type)
+    )
+  })
+  names(meta) <- c("DEL", "DUP")
+
+  meta <- Filter(function(x) length(x) > 0L, meta)
+
+  # Construct a common grid from all available event types
+  meta_grid <- sort(unique(unlist(
+    lapply(meta, function(studies) {
+      lapply(studies, `[[`, "grid")
+    })
+  )))
+
+  # Process each available event type
+  for (type in names(meta)) {
+
+    meta[[type]] <- lapply(
+      meta[[type]],
+      .alignStudyToMeta,
+      meta.grid = meta_grid
+    )
+
+    meta[[type]]$meta <- list()
+
+    meta[[type]] <- .computeTSMeta(meta[[type]], meta_grid)
+    meta[[type]] <- .sumHAHA(meta[[type]])
+    meta[[type]] <- .sumHAHB(meta[[type]])
+    meta[[type]] <- .sumHBHB(meta[[type]])
+    meta[[type]] <- .rmStudies(meta[[type]])
+  }
+
+  # Sum event-specific test statistics
+  TSmeta <- sum(vapply(
+    meta,
+    function(x) x$meta$TS,
+    numeric(1)
+  ))
+
+  # Combine covariance blocks only if both types exist
+  if (all(c("DEL", "DUP") %in% names(meta))) {
+    combined <- .combineDELDUP(
+      meta$DEL,
+      meta$DUP
+    )
+  } else {
+    combined <- meta[[1L]]
+  }
+
+  Phi <- .combineBlocks(combined$meta, meta_grid)
 
   ee_meta <- .eigen(Phi)
   rm("Phi")
 
-  .getPValues(q = TSmeta, lambda = ee_meta, method = "meta")
+  .getPValues(
+    q = TSmeta,
+    lambda = ee_meta,
+    method = "meta"
+  )
 }
+
 
 #' Load summary statistics (FBM + RDS or all-in-RDS)
 #'
@@ -299,6 +344,7 @@ FedCONCUR <- function(...) {
 #' @return A list with elements \code{DUP} and \code{DEL}, each containing
 #'   summary statistics identical in structure to the Worker output.
 #' @describeIn Meta A convenient function to retrieve Worker result
+#' @importFrom stats setNames
 #' @examples
 #' # Example: federated meta-analysis with two studies, loading study 1 summary statistics
 #' data(study1)
@@ -436,9 +482,21 @@ load_chr_stats <- function(chr_name, save_dir, use.big.memory = FALSE) {
     }
   }
 
-  stats <- list(
-    DUP = load_one_type("DUP"),
-    DEL = load_one_type("DEL")
+  available_types <- c("DUP", "DEL")[
+    dir.exists(file.path(chr_dir, c("DUP", "DEL")))
+  ]
+
+  if (length(available_types) == 0L) {
+    stop(
+      "No DEL or DUP directories found in: ",
+      chr_dir,
+      call. = FALSE
+    )
+  }
+
+  stats <- setNames(
+    lapply(available_types, load_one_type),
+    available_types
   )
 
   stats
