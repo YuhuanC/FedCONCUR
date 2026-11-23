@@ -2,6 +2,7 @@
 
 #' Use grid length as weight to update covariance Matrix Phi
 #'
+#' @noRd
 #' @param blocks A `meta` object from `meta.data` list.
 #' @param grid A vector. The grid boundaries of the combined studies.
 #'
@@ -47,6 +48,7 @@
 
 #' Use grid length as weight to update FBM Phi
 #'
+#' @noRd
 #' @param blocks A `meta` object from `meta.data` list.
 #' @param grid A vector. The grid boundaries of the combined studies.
 #'
@@ -163,6 +165,8 @@
 }
 
 # Switch for small Matrix Phi or big memory Phi FBM
+#' @noRd
+#' @keywords internal
 .combineBlocks <- function(blocks, grid) {
 
   stopifnot(

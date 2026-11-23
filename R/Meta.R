@@ -2,6 +2,7 @@
 
 #' Compute Test Statistic TS for Meta
 #'
+#' @noRd
 #' @param meta.data A list of lists of summary statistics that contains `$grid`
 #' a vector of the grid boundaries; `$SSA` the aligned score statistic for group A;
 #' `$SSB` the aligned score statistic for group B; `$HAX` the aligned matrix of HAX;
@@ -34,12 +35,14 @@
 }
 
 # Switch for small Matrix or big memory
+#' @noRd
 .eigen <- function(phi, ...) {
   UseMethod(".eigen", phi)
 }
 
 #' Obtain eigenvalues for Matrix Phi
 #'
+#' @noRd
 #' @param phi A Matrix. The assembled var-covariance Matrix.
 #' @param .force_method Internal: force "base" or "rspectra" for testing only.
 #'
@@ -48,7 +51,7 @@
 #' @importFrom rlang %||%
 #' @import RSpectra
 #' @keywords internal
-.eigen.Matrix <- function(phi, .force_method = NULL) {
+.eigen.Matrix <- function(phi, .force_method = NULL, ...) {
 
   # Decide which method to use
   method <- .force_method %||% if (nrow(phi) < 9000L) "base" else "rspectra"
@@ -97,6 +100,7 @@
 
 #' Obtain eigenvalues for FBM Object Phi
 #'
+#' @noRd
 #' @param phi An phi FBM object.
 #'
 #' @return A vector. Eigenvalues
@@ -105,7 +109,7 @@
 #'
 #' @keywords internal
 
-.eigen.FBM <- function(phi) {
+.eigen.FBM <- function(phi, ...) {
 
   phi <- phi$bm()
 

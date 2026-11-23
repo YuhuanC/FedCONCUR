@@ -714,6 +714,7 @@
 
 #' Compute Test statistics
 #'
+#' @noRd
 #' @param score Score statistic vector, SSA or SSB.
 #' @param grid A vector of the grid boundaries.
 #'
@@ -732,6 +733,7 @@
 
 #' Save summary statistics as portable FBM and RDS
 #'
+#' @noRd
 #' @param stats A list. Output from .scoreProcedure for specified chromosome.
 #' @param chr_name A character. Name of specified chromosome, eg. chr1.
 #' @param use.big.memory A logical. If TRUE, save "grid", "SSA", "SSB" as a rds
@@ -784,6 +786,7 @@
 #'
 #' Estimate the summary statistic and variance components for each chromosome.
 #'
+#' @noRd
 #' @param cnvData A data.frame object. The CNV event data.
 #' @param phenoData A data.frame object. The phenotype data.
 #' @param cutoff.dup A numeric scalar. The cutoff at which TYPE values are deemed

@@ -7,16 +7,20 @@ export(save_res)
 import(Matrix)
 import(RSpectra)
 import(bigstatsr)
-importFrom(CompQuadForm,davies)
-importFrom(CompQuadForm,liu)
+importFrom(CompQuadForm,
+  davies,
+  liu
+)
 importFrom(Matrix,Matrix)
 importFrom(bigstatsr,FBM)
 importFrom(methods,as)
 importFrom(rlang,"%||%")
-importFrom(stats,fitted.values)
-importFrom(stats,glm)
-importFrom(stats,lm)
-importFrom(stats,model.matrix)
-importFrom(stats,residuals)
-importFrom(stats,setNames)
-importFrom(stats,update.formula)
+importFrom(stats,
+  fitted.values,
+  glm,
+  lm,
+  model.matrix,
+  residuals,
+  setNames,
+  update.formula
+)

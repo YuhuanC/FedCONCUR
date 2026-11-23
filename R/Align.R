@@ -5,6 +5,7 @@
 #' equal to double the number of grids of a single study as input and returns
 #' aligned score statistics with length equal to double the number of meta grids.
 #'
+#' @noRd
 #' @param SS A vector. The score statistic of a single study.
 #' @param grid.study A vector. The grid boundaries of a single study.
 #' @param grid.meta A vector. The grid boundaries of the combined studies.
@@ -59,7 +60,7 @@
 #' @importFrom methods as
 #'
 #' @keywords internal
-.dotHH.Matrix <- function(study.HH, grid.study, grid.meta) {
+.dotHH.Matrix <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
     "`grid.study` must be a numeric vector" =
@@ -96,7 +97,7 @@
 #' @return An FBM object.
 #' @import bigstatsr
 #' @keywords internal
-.dotHH.FBM <- function(study.HH, grid.study, grid.meta) {
+.dotHH.FBM <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
     "`grid.study` must be a numeric vector" =
@@ -168,7 +169,7 @@
 #' @importFrom methods as
 #' @keywords internal
 
-.dotHX.Matrix <- function(study.HX, grid.study, grid.meta) {
+.dotHX.Matrix <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
     "`grid.study` must be a numeric vector" =
@@ -206,7 +207,7 @@
 #' @return An FBM object.
 #' @import bigstatsr
 #' @keywords internal
-.dotHX.FBM <- function(study.HX, grid.study, grid.meta) {
+.dotHX.FBM <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
     "`grid.study` must be a numeric vector" =
@@ -255,6 +256,7 @@
 #' including a study-specific grid vector, score statistics, covariance matrices,
 #' as well as a meta grid vector as input and returns aligned summary statistics.
 #'
+#' @noRd
 #' @param study.data A list that contains `$grid` a vector of the grid boundaries;
 #'  `$SSA` the score statistic for group A; `$SSB` the score statistic for group
 #'  B; `$HAX` an 2Lxp matrix of H_A x; `$HBX` an 2Lxp matrix of H_B X;

@@ -210,6 +210,7 @@
 #' least one study uses file-backed matrices, ensuring compatibility with FBM-based
 #' computation.
 #'
+#' @noRd
 #' @param x A matrix-like object. Must be either a base \code{matrix},
 #'   a \code{Matrix} object, or an \code{FBM}.
 #'
