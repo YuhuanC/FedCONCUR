@@ -125,8 +125,8 @@ test_that(".computeSS works", {
                          "TYPE" = c(4L,1L,1L))
   class(test_cnv) <-  c(class(test_cnv), "cnvData")
 
-  func.dup <- function(x, cutoff.dup) { as.integer(x > {cutoff.dup - 1e-8}) }
-  func.del <- function(x, cutoff.del) { as.integer(x < {cutoff.del + 1e-8}) }
+  func.dup <- function(x, cutoff.dup) { as.integer(x > {cutoff.dup + 1e-8}) }
+  func.del <- function(x, cutoff.del) { as.integer(x < {cutoff.del - 1e-8}) }
 
   grid <- .defineGrid(test_cnv)
   M <- .matchGrid(test_cnv, grid)
@@ -427,7 +427,7 @@ test_that(".computeCov.Matrix works", {
                          "HAHB" = as(as(expected_cont$HAHB[1:2,1:2], "generalMatrix"), "CsparseMatrix"),
                          "HBHB" = expected_cont$HBHB[1:2,1:2],
                          "HAX" = expected_cont$HAX[1:2,],
-                         "HBX" = expected_cont$HAX[1:2,])
+                         "HBX" = expected_cont$HBX[1:2,])
 
   expect_equal(actual, expected_cont1)
 
@@ -525,7 +525,7 @@ test_that(".computeCov.Matrix works", {
                         "HAHB" = as(as(expected_bin$HAHB[1:2,1:2], "generalMatrix"), "CsparseMatrix"),
                         "HBHB" = expected_bin$HBHB[1:2,1:2],
                         "HAX" = expected_bin$HAX[1:2,],
-                        "HBX" = expected_bin$HAX[1:2,])
+                        "HBX" = expected_bin$HBX[1:2,])
   expect_equal(actual, expected_bin1)
 
   HA <- c(do.call(func.del, list(M$TYPE, 1.7)))
@@ -694,6 +694,101 @@ test_that(".computeCov.FBM works",{
   expect_equal(act.mat.cont, mat.cont)
 
   expect_equal(act.mat.bin, mat.bin)
+})
+
+test_that(".computeCov.FBM transforms HAX and HBX in place", {
+
+  skip_if_not_installed("bigstatsr")
+
+  tmp <- withr::local_tempdir()
+
+  # Use 201 fragments to test multiple blocks
+  # and a final block containing only one row.
+  L <- 201L
+
+  X <- cbind(
+    intercept = 1,
+    X1 = c(0.2, 0.4, 0.6, 0.8)
+  )
+
+  y <- data.frame(
+    ID = paste0("P", 1:4),
+    Fitted = rep(0.5, 4),
+    Residuals = c(0.5, -0.5, 0.5, -0.5)
+  )
+
+  phi.hat <- c(2, 3, 4, 5)
+
+  xtx_inv_sqrt <- .computeXTXinvsqrt(
+    X, phi.hat
+  )
+
+  grid.ind <- data.frame(
+    ID = y$ID,
+    TYPE = c(4L, 3L, 4L, 3L),
+    lower = c(1L, 50L, 101L, 150L),
+    upper = c(100L, 150L, 201L, 201L)
+  )
+
+  HA <- grid.ind$TYPE >= 3L
+  HB <- grid.ind$TYPE >= 4L
+
+  expected <- .computeCov.Matrix(
+    y, X, xtx_inv_sqrt, phi.hat,
+    grid.ind, HA, HB
+  )
+
+  actual <- .computeCov.FBM(
+    y, X, xtx_inv_sqrt, phi.hat,
+    grid.ind, HA, HB,
+    save_dir = tmp
+  )
+
+  expect_named(
+    actual,
+    c("HAHA", "HAHB", "HBHB", "HAX", "HBX")
+  )
+
+  for (nm in names(expected)) {
+
+    expect_true(inherits(actual[[nm]], "FBM"))
+
+    expect_equal(
+      actual[[nm]][, , drop = FALSE],
+      as.matrix(expected[[nm]]),
+      tolerance = 1e-8
+    )
+
+    expect_equal(
+      basename(actual[[nm]]$backingfile),
+      paste0(nm, ".bk")
+    )
+
+    expect_true(file.exists(
+      file.path(tmp, paste0(nm, ".rds"))
+    ))
+
+    reloaded <- bigstatsr::big_attach(
+      file.path(tmp, paste0(nm, ".rds"))
+    )
+
+    expect_equal(
+      reloaded[, , drop = FALSE],
+      as.matrix(expected[[nm]]),
+      tolerance = 1e-8
+    )
+  }
+
+  # Only the five final FBMs should be saved.
+  expected_files <- c(
+    paste0(names(expected), ".bk"),
+    paste0(names(expected), ".rds")
+  )
+
+  expect_setequal(
+    list.files(tmp),
+    expected_files
+  )
 })
 
 test_that(".computeCov works",{
@@ -870,8 +965,15 @@ test_that(".scoreProcedure works",{
   exp.cont <- c(res.cont,
                 .computeCov(y_cont, X, phi.hat.cont, M, HA, HB, FALSE, NULL))
 
-  expect_equal(.scoreProcedure(test_cnv, 2.3, 1.7, y_cont, X, "cont", FALSE, NULL)$DUP,
-               exp.cont)
+  expect_equal(
+    .scoreProcedure(
+      test_cnv, 2.3, 1.7, y_cont, X, "cont", FALSE,
+      save_dir.dup = NULL,
+      save_dir.del = NULL,
+      save_dir.dupdel = NULL
+    )$DUP,
+    exp.cont
+  )
 
   HA <- do.call(func.del, list(M$TYPE, 1.7))
   HB <- do.call(func.del, list(M$TYPE, 1.7 - 1.0))
@@ -883,8 +985,15 @@ test_that(".scoreProcedure works",{
   exp.cont <- c(res.cont,
                 .computeCov(y_cont, X, phi.hat.cont, M, HA, HB, FALSE, NULL))
 
-  expect_equal(.scoreProcedure(test_cnv, 2.3, 1.7, y_cont, X, "cont", FALSE, NULL)$DEL,
-               exp.cont)
+  expect_equal(
+    .scoreProcedure(
+      test_cnv, 2.3, 1.7, y_cont, X, "cont", FALSE,
+      save_dir.dup = NULL,
+      save_dir.del = NULL,
+      save_dir.dupdel = NULL
+    )$DEL,
+    exp.cont
+  )
 
   HA <- do.call(func.dup, list(M$TYPE, 2.3))
   HB <- do.call(func.dup, list(M$TYPE, 2.3 + 1.0))
@@ -907,7 +1016,31 @@ test_that(".scoreProcedure works",{
 
   exp.res.bin <- c(res.bin, exp.mat.bin)
 
-  act.bin <- .scoreProcedure(test_cnv, 2.3, 1.7, y_bin, X, "bin", TRUE, save_dir2, save_dir3)
+  save_dir4 <- file.path(tmp, "study4")
+
+  act.bin <- .scoreProcedure(
+    test_cnv, 2.3, 1.7, y_bin, X, "bin", TRUE,
+    save_dir.dup = save_dir2,
+    save_dir.del = save_dir3,
+    save_dir.dupdel = save_dir4
+  )
+
+  expect_setequal(
+    names(act.bin),
+    c("DUP", "DEL", "DUPDEL")
+  )
+
+  expect_named(
+    act.bin$DUPDEL,
+    c("HAHA", "HAHB", "HBHA", "HBHB")
+  )
+
+  expect_true(all(vapply(
+    act.bin$DUPDEL,
+    inherits,
+    logical(1),
+    "FBM"
+  )))
 
   act.mat.bin_DUP <-c(
     act.bin$DUP[1:3],
@@ -947,7 +1080,13 @@ test_that(".scoreProcedure works",{
 
   exp.res.bin <- c(res.bin, exp.mat.bin)
 
-  act.bin <- .scoreProcedure(test_cnv, 2.3, 1.7, y_bin, X, "bin", TRUE, save_dir2, save_dir3)
+  act.bin <- .scoreProcedure(
+    test_cnv, 2.3, 1.7, y_bin, X,
+    "bin", TRUE,
+    save_dir.dup = save_dir2,
+    save_dir.del = save_dir3,
+    save_dir.dupdel = file.path(tmp, "study4")
+  )
 
   act.mat.bin_DUP <-c(
     act.bin$DUP[1:3],
@@ -1095,25 +1234,44 @@ test_that(".CONCUR_worker works",{
   X <- stats::model.matrix(stats::update.formula(formula_b, NULL ~ .),
                            covData[order(covData$ID),])
 
-  test_cnv <- data.frame("ID" = c("P1","P1","P2","P3","P4"),
-                         "CHR" = c(1L,2L,1L,1L,2L),
-                         "BP1" = c(150,400,200,200,450),
-                         "BP2" = c(200,500,300,300,500),
-                         "TYPE" = c(4L,3L,1L,1L,3L))
+  test_cnv <- data.frame(
+    ID = c("P1", "P1", "P2", "P3", "P4", "P1"),
+    CHR = c(1L, 2L, 1L, 1L, 2L, 1L),
+    BP1 = c(150, 400, 200, 200, 450, 200),
+    BP2 = c(200, 500, 300, 300, 500, 300),
+    TYPE = c(4L, 3L, 1L, 1L, 3L, 0L)
+  )
+
   class(test_cnv) <- c(class(test_cnv), "cnvData")
 
   #save_dir <- "~/Documents/PackageDev/MetaCONCUR/tests/testthat/tmp_share"
 
-  res.cont <- list(chr1 = .scoreProcedure(test_cnv[test_cnv$CHR == 1L, ],
-                                          2.3, 1.7, y_cont, X, "cont", FALSE,
-                                          NULL),
-                   chr2 = .scoreProcedure(test_cnv[test_cnv$CHR == 2L, ],
-                                          2.3, 1.7, y_cont, X, "cont", FALSE,
-                                          NULL))
+  res.cont <- list(
+    chr1 = .scoreProcedure(
+      test_cnv[test_cnv$CHR == 1L, ],
+      2.3, 1.7, y_cont, X, "cont", FALSE,
+      save_dir.dup = NULL,
+      save_dir.del = NULL,
+      save_dir.dupdel = NULL
+    ),
+    chr2 = .scoreProcedure(
+      test_cnv[test_cnv$CHR == 2L, ],
+      2.3, 1.7, y_cont, X, "cont", FALSE,
+      save_dir.dup = NULL,
+      save_dir.del = NULL,
+      save_dir.dupdel = NULL
+    )
+  )
 
-  res.bin <- list(chr1 = .scoreProcedure(test_cnv[test_cnv$CHR == 1L, ],
-                                         2.3, 1.7, y_bin, X, "bin", FALSE,
-                                         NULL))
+  res.bin <- list(
+    chr1 = .scoreProcedure(
+      test_cnv[test_cnv$CHR == 1L, ],
+      2.3, 1.7, y_bin, X, "bin", FALSE,
+      save_dir.dup = NULL,
+      save_dir.del = NULL,
+      save_dir.dupdel = NULL
+    )
+  )
 
   expect_equal(.CONCUR_worker(test_cnv, Y, 2.3, 1.7, formula_c, covData, "cont",
                              "all", FALSE, NULL), res.cont)
@@ -1124,68 +1282,32 @@ test_that(".CONCUR_worker works",{
   expect_error(.CONCUR_worker(NULL, Y, 2.3, 1.7, formula_c, covData, "cont",
                              "all", FALSE, NULL))
 
-})
-
-test_that(".phiDELDUP correctly combines DEL and DUP matrices", {
-
-  ## Matrix inputs
-  del <- list(
-    HAHA = Matrix::Matrix(matrix(1:4, 2, 2), sparse = TRUE),
-    HAHB = Matrix::Matrix(matrix(5:8, 2, 2), sparse = TRUE),
-    HBHB = Matrix::Matrix(matrix(9:12, 2, 2), sparse = TRUE)
+  actual <- .CONCUR_worker(
+    test_cnv, Y, 2.3, 1.7, formula_c,
+    covData, "cont", "all", FALSE, NULL
   )
 
-  dup <- list(
-    HAHA = Matrix::Matrix(matrix(101:104, 2, 2), sparse = TRUE),
-    HAHB = Matrix::Matrix(matrix(105:108, 2, 2), sparse = TRUE),
-    HBHB = Matrix::Matrix(matrix(109:112, 2, 2), sparse = TRUE)
+  expect_setequal(
+    names(actual$chr1),
+    c("DUP", "DEL", "DUPDEL")
   )
 
-  ## ---------- Matrix branch ----------
-  res <- .phiDELDUP(del, dup)
+  expect_named(
+    actual$chr1$DUPDEL,
+    c("HAHA", "HAHB", "HBHA", "HBHB")
+  )
 
-  for (el in c("HAHA", "HAHB", "HBHB")) {
-    expected <- Matrix::bdiag(del[[el]], dup[[el]])
+  expect_named(actual$chr2, "DUP")
 
-    expect_equal(as.matrix(res[[el]]), as.matrix(expected))
-    expect_equal(dim(res[[el]]), c(4L, 4L))
-  }
+  expect_null(actual$chr2$DUPDEL)
 
-  ## ---------- FBM branch ----------
-  del_fbm <- list()
-  dup_fbm <- list()
-
-  for (el in c("HAHA", "HAHB", "HBHB")) {
-
-    del_fbm[[el]] <- bigstatsr::FBM(
-      nrow = 2,
-      ncol = 2,
-      type = "double",
-      backingfile = tempfile(paste0("del_", el))
-    )$save()
-
-    dup_fbm[[el]] <- bigstatsr::FBM(
-      nrow = 2,
-      ncol = 2,
-      type = "double",
-      backingfile = tempfile(paste0("dup_", el))
-    )$save()
-
-    del_fbm[[el]][, ] <- as.matrix(del[[el]])
-    dup_fbm[[el]][, ] <- as.matrix(dup[[el]])
-  }
-
-  res_fbm <- .phiDELDUP(del_fbm, dup_fbm)
-
-  for (el in c("HAHA", "HAHB", "HBHB")) {
-
-    expected <- as.matrix(Matrix::bdiag(del[[el]], dup[[el]]))
-
-    expect_true(inherits(res_fbm[[el]], "FBM"))
-    expect_equal(dim(res_fbm[[el]]), c(4L, 4L))
-    expect_equal(res_fbm[[el]][, ], expected)
-  }
+  for (nm in c("HAHA", "HAHB", "HBHA", "HBHB")) {
+    expect_true(
+      any(as.matrix(actual$chr1$DUPDEL[[nm]]) != 0)
+    )
+    }
 })
+
 
 test_that("get_SS works",{
 
@@ -1270,67 +1392,4 @@ test_that("get_SS works",{
                       "all", NULL, NULL), "`use.big.memory` must be a logical")
   expect_error(get_SS(test_cnv, Y, 2.3, 1.7, formula_c, covData, "cont",
                       "all", TRUE, NULL), "`save_dir` must be specified")
-})
-
-test_that("save_res saves correct structure", {
-  tmp <- withr::local_tempdir()
-
-  res <- list(
-    chr1 = list(
-      DUP = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2)),
-      DEL = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2))
-    )
-  )
-
-  save_res(res, tmp)
-
-  loaded <- readRDS(file.path(tmp, "chr1", "DUP", "SS.rds"))
-  expect_equal(loaded, res$chr1$DUP)
-
-  expect_true(file.exists(file.path(tmp, "chr1", "DUP", "SS.rds")))
-  expect_true(file.exists(file.path(tmp, "chr1", "DEL", "SS.rds")))
-
-  fake_fbm <- structure(list(), class = "FBM")
-
-  res2 <- list(
-    chr1 = list(
-      DUP = list(HAHA = fake_fbm)
-    )
-  )
-
-  expect_error(save_res(res2, tmp), "use.big.memory = FALSE")
-  expect_error(save_res(NULL, "dir"))
-  expect_error(save_res(list(), ""))
 })

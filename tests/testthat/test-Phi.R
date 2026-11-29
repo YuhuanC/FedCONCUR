@@ -1,141 +1,1040 @@
-test_that(".combineBlocksSmall works", {
-  library(Matrix)
+make_phi_blocks <- function(L = 5L, n_events = 1L) {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    #HA <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    #HB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    #HAB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    # Test with only 1 nonzero value
-    HA <- sparseMatrix(i = 5, j = 5, x = 10, dims = c(20, 20))
-    HB <- sparseMatrix(i = 5, j = 5, x = 10, dims = c(20, 20))
-    HAB <- sparseMatrix(i = 5, j = 5, x = 10, dims = c(20, 20))
+  withr::with_seed(12345, {
 
-    grid = cumsum(c(sample(101:200, 1),
-                    sample(50:100, size = 10, replace = TRUE)))
+    N <- L * n_events
 
-    meta <- list(HAHA = (HA + t(HA)) / 2,
-                 HAHB = (HAB + t(HAB)) / 2,
-                 HBHB = (HB +t(HB)) / 2)
+    A <- matrix(rnorm(N * N), N, N)
+    B <- matrix(rnorm(N * N), N, N)
+
+    list(
+      HAHA = Matrix::Matrix(
+        tcrossprod(A), sparse = TRUE
+      ),
+
+      HAHB = Matrix::Matrix(
+        matrix(rnorm(N * N), N, N),
+        sparse = TRUE
+      ),
+
+      HBHB = Matrix::Matrix(
+        tcrossprod(B), sparse = TRUE
+      )
+    )
   })
+}
 
-  G_H <- as.matrix(rep(diff(grid), 2L))
-  GHGHT <- tcrossprod(sqrt(G_H))
-  GHGHT <- rbind(cbind(GHGHT, GHGHT),
-                 cbind(GHGHT, GHGHT))
 
-  Phi <- rbind(cbind(meta$HAHA, meta$HAHB),
-               cbind(t(meta$HAHB), meta$HBHB))
+phi_to_matrix <- function(x) {
 
-  expect.phi <- as.matrix(GHGHT * Phi)
-  expect.res <- expect.phi[c(5,25),c(5,25)]
+  if (inherits(x, "FBM")) {
+    x[, , drop = FALSE]
+  } else {
+    as.matrix(x)
+  }
+}
 
-  act.res <- .combineBlocksSmall(meta, grid)
 
-  expect_equal(as.matrix(act.res), expect.res)
+phi_to_fbm <- function(blocks) {
 
+  lapply(blocks, function(x) {
+    bigstatsr::as_FBM(as.matrix(x))
+  })
+}
+
+reference_meta_phi <- function(blocks, grid,
+                               tol = 1e-15) {
+
+  AA <- phi_to_matrix(blocks$HAHA)
+  AB <- phi_to_matrix(blocks$HAHB)
+  BB <- phi_to_matrix(blocks$HBHB)
+
+  L <- length(grid) - 1L
+  n_events <- nrow(AA) / L
+
+  stopifnot(n_events %in% c(1L, 2L))
+
+  Phi <- rbind(
+    cbind(AA, AB),
+    cbind(t(AB), BB)
+  )
+
+  w <- rep(
+    sqrt(diff(grid)),
+    times = 2L * n_events
+  )
+
+  Phi <- Phi * tcrossprod(w)
+
+  active <- rowSums(abs(Phi) > tol) > 0L |
+    colSums(abs(Phi) > tol) > 0L
+
+  Phi[active, active, drop = FALSE]
+}
+
+make_phi_event_data <- function() {
+
+  to_sparse <- function(x) {
+    Matrix::Matrix(x, sparse = TRUE)
+  }
+
+  del <- list(
+    TS = 10,
+    HAHA = to_sparse(matrix(c(1, 2, 2, 4), 2, 2)),
+    HAHB = to_sparse(matrix(5:8, 2, 2)),
+    HBHB = to_sparse(matrix(c(9, 10, 10, 12), 2, 2))
+  )
+
+  dup <- list(
+    TS = 20,
+    HAHA = to_sparse(matrix(c(21, 22, 22, 24), 2, 2)),
+    HAHB = to_sparse(matrix(25:28, 2, 2)),
+    HBHB = to_sparse(matrix(c(29, 30, 30, 32), 2, 2))
+  )
+
+  cross <- list(
+    HAHA = to_sparse(matrix(41:44, 2, 2)),
+    HAHB = to_sparse(matrix(51:54, 2, 2)),
+    HBHA = to_sparse(matrix(61:64, 2, 2)),
+    HBHB = to_sparse(matrix(71:74, 2, 2))
+  )
+
+  list(
+    del = list(meta = del),
+    dup = list(meta = dup),
+    cross = cross
+  )
+}
+
+reference_combine_events <- function(del, dup, cross) {
+
+  del <- lapply(
+    del$meta[c("HAHA", "HAHB", "HBHB")],
+    phi_to_matrix
+  )
+
+  dup <- lapply(
+    dup$meta[c("HAHA", "HAHB", "HBHB")],
+    phi_to_matrix
+  )
+
+  if (is.null(cross)) {
+
+    L <- nrow(del$HAHA)
+    zero <- matrix(0, L, L)
+
+    cross <- list(
+      HAHA = zero,
+      HAHB = zero,
+      HBHA = zero,
+      HBHB = zero
+    )
+
+  } else {
+
+    cross <- lapply(cross, phi_to_matrix)
+  }
+
+  list(
+
+    HAHA = rbind(
+      cbind(del$HAHA, t(cross$HAHA)),
+      cbind(cross$HAHA, dup$HAHA)
+    ),
+
+    HAHB = rbind(
+      cbind(del$HAHB, t(cross$HBHA)),
+      cbind(cross$HAHB, dup$HAHB)
+    ),
+
+    HBHB = rbind(
+      cbind(del$HBHB, t(cross$HBHB)),
+      cbind(cross$HBHB, dup$HBHB)
+    )
+  )
+}
+
+test_that(".combineDELDUP.Matrix works", {
+
+  d <- make_phi_event_data()
+
+  expected <- reference_combine_events(
+    d$del, d$dup, d$cross
+  )
+
+  actual <- .combineDELDUP.Matrix(
+    d$del, d$dup, d$cross
+  )
+
+  for (nm in names(expected)) {
+
+    expect_equal(
+      dim(actual$meta[[nm]]),
+      c(4L, 4L)
+    )
+
+    expect_equal(
+      as.matrix(actual$meta[[nm]]),
+      expected[[nm]]
+    )
+  }
+
+  expect_true(isSymmetric(actual$meta$HAHA))
+  expect_true(isSymmetric(actual$meta$HBHB))
+
+  expect_false(isSymmetric(actual$meta$HAHB))
+
+  # Other aggregated statistics are preserved.
+  expect_equal(actual$meta$TS, d$del$meta$TS)
 })
 
-test_that(".combineBlocksBig works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".combineDELDUP.Matrix handles NULL cross_meta", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  d <- make_phi_event_data()
 
-    grid = cumsum(c(sample(101:200, 1),
-                    sample(50:100, size = 10, replace = TRUE)))
+  expected <- reference_combine_events(
+    d$del, d$dup, NULL
+  )
 
-    meta <- list(HAHA = (HA + t(HA)) / 2,
-                 HAHB = (HAB + t(HAB)) / 2,
-                 HBHB = (HB +t(HB)) / 2)
-  })
+  actual <- .combineDELDUP.Matrix(
+    d$del, d$dup, NULL
+  )
 
-  expect.res <- .combineBlocksSmall(meta, grid)
-  expect.mat <- as.matrix(expect.res)
+  for (nm in names(expected)) {
 
-  meta2 <- meta
+    expect_equal(
+      as.matrix(actual$meta[[nm]]),
+      expected[[nm]]
+    )
 
-  meta2$HAHA <- as.matrix(meta2$HAHA)
-  meta2$HAHA <- as_FBM(meta2$HAHA)
+    expect_true(all(
+      actual$meta[[nm]][1:2, 3:4] == 0
+    ))
 
-  meta2$HAHB <- as.matrix(meta2$HAHB)
-  meta2$HAHB <- as_FBM(meta2$HAHB)
-
-  meta2$HBHB <- as.matrix(meta2$HBHB)
-  meta2$HBHB <- as_FBM(meta2$HBHB)
-
-  act.res <- .combineBlocksBig(meta2, grid)
-  act.mat <- act.res[]
-
-  expect_equal(act.mat, expect.mat)
-  expect_s4_class(act.res, "FBM")
+    expect_true(all(
+      actual$meta[[nm]][3:4, 1:2] == 0
+    ))
+  }
 })
 
-test_that(".combineBlocks works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".combineDELDUP.FBM works", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    grid = cumsum(c(sample(101:200, 1),
-                    sample(50:100, size = 10, replace = TRUE)))
+  d <- make_phi_event_data()
 
-    meta <- list(HAHA = (HA + t(HA)) / 2,
-                 HAHB = (HAB + t(HAB)) / 2,
-                 HBHB = (HB +t(HB)) / 2)
-  })
+  fields <- c("HAHA", "HAHB", "HBHB")
 
-  expect.res <- .combineBlocksSmall(meta, grid)
-  expect.mat <- as.matrix(expect.res)
+  del_fbm <- d$del
+  dup_fbm <- d$dup
 
-  meta2 <- meta
+  del_fbm$meta[fields] <- phi_to_fbm(
+    d$del$meta[fields]
+  )
 
-  meta2$HAHA <- as.matrix(meta2$HAHA)
-  meta2$HAHA <- as_FBM(meta2$HAHA)
+  dup_fbm$meta[fields] <- phi_to_fbm(
+    d$dup$meta[fields]
+  )
 
-  meta2$HAHB <- as.matrix(meta2$HAHB)
-  meta2$HAHB <- as_FBM(meta2$HAHB)
+  cross_fbm <- phi_to_fbm(d$cross)
 
-  meta2$HBHB <- as.matrix(meta2$HBHB)
-  meta2$HBHB <- as_FBM(meta2$HBHB)
+  expected <- reference_combine_events(
+    d$del, d$dup, d$cross
+  )
 
-  meta3 <- meta
+  actual <- .combineDELDUP.FBM(
+    del_fbm,
+    dup_fbm,
+    cross_fbm,
+    block.size = 1L
+  )
 
-  meta3$HAHA <- as.matrix(meta3$HAHA)
-  meta3$HAHA <- as_FBM(meta3$HAHA)
+  for (nm in names(expected)) {
 
-  meta3$HAHB <- as.matrix(meta3$HAHB)
-  meta3$HAHB <- as_FBM(meta3$HAHB)
+    expect_true(
+      inherits(actual$meta[[nm]], "FBM")
+    )
 
-  meta3$HBHB <- as.matrix(meta3$HBHB)
-  meta3$HBHB <- as_FBM(meta3$HBHB)
+    expect_equal(
+      actual$meta[[nm]][, , drop = FALSE],
+      expected[[nm]],
+      tolerance = 1e-10
+    )
 
-  meta4 <- meta2
+    # Original FBMs remain unchanged.
+    expect_equal(
+      del_fbm$meta[[nm]][, , drop = FALSE],
+      as.matrix(d$del$meta[[nm]])
+    )
 
-  meta4$HAHA <- big_copy(meta2$HAHA)
-  meta4$HAHB <- big_copy(meta2$HAHB)
-  meta4$HBHB <- big_copy(meta2$HBHB)
+    expect_equal(
+      dup_fbm$meta[[nm]][, , drop = FALSE],
+      as.matrix(d$dup$meta[[nm]])
+    )
+  }
 
-  act.res <- .combineBlocksBig(meta2, grid)
-  act.mat <- act.res[]
+  for (nm in names(cross_fbm)) {
 
-  act2.res <- .combineBlocks(meta4, grid)
-  act2.mat <- act2.res[]
+    expect_equal(
+      cross_fbm[[nm]][, , drop = FALSE],
+      as.matrix(d$cross[[nm]])
+    )
 
-  expect_equal(as.matrix(.combineBlocks(meta, grid)), expect.mat)
-  expect_equal(act2.mat, act.mat)
+    expect_true(file.exists(
+      cross_fbm[[nm]]$backingfile
+    ))
+  }
 
-  expect_error(.combineBlocks(NULL, grid),
-               "`blocks` must be a list of lists of covariance matrix components")
-
-  expect_error(.combineBlocks(meta, NULL),
-               "`grid` must be a numeric vector")
+  expect_equal(actual$meta$TS, d$del$meta$TS)
 })
+
+test_that(".combineDELDUP.FBM handles NULL cross_meta", {
+
+  skip_if_not_installed("bigstatsr")
+
+  d <- make_phi_event_data()
+
+  fields <- c("HAHA", "HAHB", "HBHB")
+
+  del_fbm <- d$del
+  dup_fbm <- d$dup
+
+  del_fbm$meta[fields] <- phi_to_fbm(
+    d$del$meta[fields]
+  )
+
+  dup_fbm$meta[fields] <- phi_to_fbm(
+    d$dup$meta[fields]
+  )
+
+  expected <- reference_combine_events(
+    d$del, d$dup, NULL
+  )
+
+  actual <- .combineDELDUP.FBM(
+    del_fbm,
+    dup_fbm,
+    NULL,
+    block.size = 1L
+  )
+
+  for (nm in names(expected)) {
+
+    expect_true(
+      inherits(actual$meta[[nm]], "FBM")
+    )
+
+    expect_equal(
+      actual$meta[[nm]][, , drop = FALSE],
+      expected[[nm]]
+    )
+  }
+})
+
+test_that(".combineDELDUP selects Matrix backend", {
+
+  d <- make_phi_event_data()
+
+  actual <- .combineDELDUP(
+    d$del,
+    d$dup,
+    cross_meta = d$cross,
+    use.big.memory = FALSE
+  )
+
+  expected <- .combineDELDUP.Matrix(
+    d$del, d$dup, d$cross
+  )
+
+  expect_equal(actual, expected)
+})
+
+
+test_that(".combineDELDUP selects FBM backend", {
+
+  skip_if_not_installed("bigstatsr")
+
+  d <- make_phi_event_data()
+
+  fields <- c("HAHA", "HAHB", "HBHB")
+
+  del_fbm <- d$del
+  dup_fbm <- d$dup
+
+  del_fbm$meta[fields] <- phi_to_fbm(
+    d$del$meta[fields]
+  )
+
+  dup_fbm$meta[fields] <- phi_to_fbm(
+    d$dup$meta[fields]
+  )
+
+  cross_fbm <- phi_to_fbm(d$cross)
+
+  actual <- .combineDELDUP(
+    del_fbm,
+    dup_fbm,
+    cross_meta = cross_fbm,
+    use.big.memory = TRUE
+  )
+
+  expected <- reference_combine_events(
+    d$del, d$dup, d$cross
+  )
+
+  for (nm in names(expected)) {
+
+    expect_true(
+      inherits(actual$meta[[nm]], "FBM")
+    )
+
+    expect_equal(
+      actual$meta[[nm]][, , drop = FALSE],
+      expected[[nm]],
+      tolerance = 1e-10
+    )
+  }
+})
+
+test_that(".combineBlocksSmall works for one or two event types", {
+
+  # Unequal fragment lengths.
+  grid <- c(100, 150, 250, 400, 450, 700)
+
+  L <- length(grid) - 1L
+
+  for (n_events in c(1L, 2L)) {
+
+    blocks <- make_phi_blocks(
+      L = L,
+      n_events = n_events
+    )
+
+    expected <- reference_meta_phi(
+      blocks, grid
+    )
+
+    actual <- .combineBlocksSmall(
+      blocks, grid
+    )
+
+    expect_equal(
+      as.matrix(actual),
+      expected,
+      tolerance = 1e-10
+    )
+
+    expect_equal(
+      dim(actual),
+      rep(2L * n_events * L, 2L)
+    )
+
+    expect_true(isSymmetric(actual))
+  }
+})
+
+test_that(".combineBlocksSmall removes zero coordinates correctly", {
+
+  grid <- c(100, 150, 250, 400, 600)
+
+  L <- length(grid) - 1L
+
+  blocks <- list(
+
+    HAHA = Matrix::sparseMatrix(
+      i = 2L,
+      j = 2L,
+      x = 10,
+      dims = c(L, L)
+    ),
+
+    HAHB = Matrix::sparseMatrix(
+      i = 2L,
+      j = 4L,
+      x = 3,
+      dims = c(L, L)
+    ),
+
+    HBHB = Matrix::sparseMatrix(
+      i = 4L,
+      j = 4L,
+      x = 5,
+      dims = c(L, L)
+    )
+  )
+
+  actual <- .combineBlocksSmall(
+    blocks, grid
+  )
+
+  expected <- matrix(
+    c(
+      10 * 100,
+      3 * sqrt(100 * 200),
+      3 * sqrt(100 * 200),
+      5 * 200
+    ),
+    nrow = 2L
+  )
+
+  expect_equal(
+    as.matrix(actual),
+    expected,
+    tolerance = 1e-10
+  )
+
+  expect_equal(dim(actual), c(2L, 2L))
+})
+
+test_that(".combineBlocksSmall retains cross-block active coordinates", {
+
+  grid <- c(100, 150, 250, 400)
+
+  L <- length(grid) - 1L
+
+  zero <- Matrix::Matrix(
+    0, L, L, sparse = TRUE
+  )
+
+  blocks <- list(
+    HAHA = zero,
+
+    HAHB = Matrix::sparseMatrix(
+      i = 1L,
+      j = 3L,
+      x = 2,
+      dims = c(L, L)
+    ),
+
+    HBHB = zero
+  )
+
+  expected <- reference_meta_phi(
+    blocks, grid
+  )
+
+  actual <- .combineBlocksSmall(
+    blocks, grid
+  )
+
+  expect_equal(
+    as.matrix(actual),
+    expected,
+    tolerance = 1e-10
+  )
+
+  expect_equal(dim(actual), c(2L, 2L))
+})
+
+test_that(".combineBlocksSmall handles an inactive A or B block", {
+
+  grid <- c(100, 150, 250, 400)
+
+  L <- length(grid) - 1L
+
+  zero <- Matrix::Matrix(
+    0, L, L, sparse = TRUE
+  )
+
+  active <- Matrix::sparseMatrix(
+    i = 2L,
+    j = 2L,
+    x = 5,
+    dims = c(L, L)
+  )
+
+  scenarios <- list(
+
+    A_only = list(
+      HAHA = active,
+      HAHB = zero,
+      HBHB = zero
+    ),
+
+    B_only = list(
+      HAHA = zero,
+      HAHB = zero,
+      HBHB = active
+    )
+  )
+
+  for (blocks in scenarios) {
+
+    actual <- .combineBlocksSmall(
+      blocks, grid
+    )
+
+    expect_equal(
+      as.matrix(actual),
+      matrix(500, 1L, 1L)
+    )
+
+    expect_equal(dim(actual), c(1L, 1L))
+  }
+})
+
+test_that(".combineBlocksBig works for one or two event types", {
+
+  skip_if_not_installed("bigstatsr")
+
+  L <- 201L
+
+  grid <- cumsum(c(
+    100,
+    rep(c(50, 100, 150), length.out = L)
+  ))
+
+  for (n_events in c(1L, 2L)) {
+
+    blocks <- make_phi_blocks(
+      L = L,
+      n_events = n_events
+    )
+
+    blocks_fbm <- phi_to_fbm(blocks)
+
+    expected <- reference_meta_phi(
+      blocks, grid
+    )
+
+    actual <- .combineBlocksBig(
+      blocks_fbm,
+      grid,
+      block.size = 100L
+    )
+
+    expect_true(inherits(actual, "FBM"))
+
+    expect_equal(
+      actual[, , drop = FALSE],
+      expected,
+      tolerance = 1e-8
+    )
+
+    expect_equal(
+      dim(actual),
+      rep(2L * n_events * L, 2L)
+    )
+
+    expect_true(isSymmetric(
+      actual[, , drop = FALSE]
+    ))
+
+    # Original covariance components must remain unchanged.
+    for (nm in names(blocks)) {
+
+      expect_equal(
+        blocks_fbm[[nm]][, , drop = FALSE],
+        as.matrix(blocks[[nm]]),
+        tolerance = 1e-10
+      )
+
+      expect_true(file.exists(
+        blocks_fbm[[nm]]$backingfile
+      ))
+    }
+  }
+})
+
+test_that(".combineBlocksBig removes zero coordinates correctly", {
+
+  skip_if_not_installed("bigstatsr")
+
+  grid <- c(100, 150, 250, 400, 600)
+
+  L <- length(grid) - 1L
+
+  zero <- Matrix::Matrix(
+    0, L, L, sparse = TRUE
+  )
+
+  AA <- Matrix::sparseMatrix(
+    i = 2L,
+    j = 2L,
+    x = 10,
+    dims = c(L, L)
+  )
+
+  AB <- Matrix::sparseMatrix(
+    i = 2L,
+    j = 4L,
+    x = 3,
+    dims = c(L, L)
+  )
+
+  BB <- Matrix::sparseMatrix(
+    i = 4L,
+    j = 4L,
+    x = 5,
+    dims = c(L, L)
+  )
+
+  scenarios <- list(
+
+    both_active = list(
+      HAHA = AA,
+      HAHB = AB,
+      HBHB = BB
+    ),
+
+    cross_only = list(
+      HAHA = zero,
+      HAHB = AB,
+      HBHB = zero
+    ),
+
+    A_only = list(
+      HAHA = AA,
+      HAHB = zero,
+      HBHB = zero
+    ),
+
+    B_only = list(
+      HAHA = zero,
+      HAHB = zero,
+      HBHB = BB
+    )
+  )
+
+  for (scenario in names(scenarios)) {
+
+    blocks <- scenarios[[scenario]]
+
+    blocks_fbm <- phi_to_fbm(blocks)
+
+    expected <- reference_meta_phi(
+      blocks, grid
+    )
+
+    actual <- .combineBlocksBig(
+      blocks_fbm,
+      grid,
+      block.size = 2L
+    )
+
+    expect_true(inherits(actual, "FBM"))
+
+    expect_equal(
+      actual[, , drop = FALSE],
+      expected,
+      tolerance = 1e-10,
+      info = scenario
+    )
+
+    expect_equal(
+      dim(actual),
+      dim(expected)
+    )
+  }
+})
+
+test_that("zero-coordinate threshold is applied after weighting", {
+
+  grid <- c(100, 200, 300, 400)
+
+  blocks <- list(
+
+    HAHA = Matrix::Diagonal(
+      x = c(1, 1e-18, 1e-16)
+    ),
+
+    HAHB = Matrix::Matrix(
+      0, 3L, 3L, sparse = TRUE
+    ),
+
+    HBHB = Matrix::Matrix(
+      0, 3L, 3L, sparse = TRUE
+    )
+  )
+
+  expected <- diag(c(100, 1e-14))
+
+  actual <- .combineBlocksSmall(
+    blocks, grid
+  )
+
+  expect_equal(
+    as.matrix(actual),
+    expected,
+    tolerance = 1e-15
+  )
+
+  expect_equal(dim(actual), c(2L, 2L))
+})
+
+
+test_that("FBM zero-coordinate threshold is applied after weighting", {
+
+  skip_if_not_installed("bigstatsr")
+
+  grid <- c(100, 200, 300, 400)
+
+  blocks <- list(
+
+    HAHA = Matrix::Diagonal(
+      x = c(1, 1e-18, 1e-16)
+    ),
+
+    HAHB = Matrix::Matrix(
+      0, 3L, 3L, sparse = TRUE
+    ),
+
+    HBHB = Matrix::Matrix(
+      0, 3L, 3L, sparse = TRUE
+    )
+  )
+
+  actual <- .combineBlocksBig(
+    phi_to_fbm(blocks),
+    grid,
+    block.size = 2L
+  )
+
+  expect_equal(
+    actual[, , drop = FALSE],
+    diag(c(100, 1e-14)),
+    tolerance = 1e-15
+  )
+
+  expect_equal(dim(actual), c(2L, 2L))
+})
+
+test_that(".combineBlocksSmall rejects all-zero covariance components", {
+
+  grid <- c(100, 200, 300)
+
+  zero <- Matrix::Matrix(
+    0, 2L, 2L, sparse = TRUE
+  )
+
+  blocks <- list(
+    HAHA = zero,
+    HAHB = zero,
+    HBHB = zero
+  )
+
+  expect_error(
+    .combineBlocksSmall(blocks, grid),
+    "All covariance components are numerically zero"
+  )
+})
+
+
+test_that(".combineBlocksBig rejects all-zero covariance components", {
+
+  skip_if_not_installed("bigstatsr")
+
+  grid <- c(100, 200, 300)
+
+  zero <- Matrix::Matrix(
+    0, 2L, 2L, sparse = TRUE
+  )
+
+  blocks <- list(
+    HAHA = zero,
+    HAHB = zero,
+    HBHB = zero
+  )
+
+  expect_error(
+    .combineBlocksBig(
+      phi_to_fbm(blocks), grid
+    ),
+    "All covariance components are numerically zero"
+  )
+})
+
+test_that(".combineBlocks selects Matrix backend", {
+
+  grid <- c(100, 150, 250, 400)
+
+  for (n_events in c(1L, 2L)) {
+
+    blocks <- make_phi_blocks(
+      L = 3L,
+      n_events = n_events
+    )
+
+    expected <- reference_meta_phi(
+      blocks, grid
+    )
+
+    actual <- .combineBlocks(
+      blocks, grid
+    )
+
+    expect_true(inherits(actual, "Matrix"))
+
+    expect_equal(
+      as.matrix(actual),
+      expected,
+      tolerance = 1e-10
+    )
+  }
+})
+
+
+test_that(".combineBlocks selects FBM backend", {
+
+  skip_if_not_installed("bigstatsr")
+
+  grid <- c(100, 150, 250, 400)
+
+  for (n_events in c(1L, 2L)) {
+
+    blocks <- make_phi_blocks(
+      L = 3L,
+      n_events = n_events
+    )
+
+    expected <- reference_meta_phi(
+      blocks, grid
+    )
+
+    actual <- .combineBlocks(
+      phi_to_fbm(blocks),
+      grid
+    )
+
+    expect_true(inherits(actual, "FBM"))
+
+    expect_equal(
+      actual[, , drop = FALSE],
+      expected,
+      tolerance = 1e-8
+    )
+  }
+})
+
+test_that(".combineBlocks validates its inputs", {
+
+  grid <- c(100, 150, 250, 400)
+
+  blocks <- make_phi_blocks(L = 3L)
+
+  expect_error(
+    .combineBlocks(NULL, grid),
+    "`blocks` must be a list of lists of covariance matrix components"
+  )
+
+  expect_error(
+    .combineBlocks(blocks, NULL),
+    "`grid` must be a numeric vector"
+  )
+
+  expect_error(
+    .combineBlocks(blocks, 100),
+    "`grid` must be a numeric vector"
+  )
+
+  incomplete <- blocks
+  incomplete$HAHB <- NULL
+
+  expect_error(
+    .combineBlocks(incomplete, grid),
+    "`blocks` must be a list of lists of covariance matrix components"
+  )
+
+  # Three event types are not supported.
+  invalid <- make_phi_blocks(
+    L = 3L,
+    n_events = 3L
+  )
+
+  expect_error(
+    .combineBlocks(invalid, grid)
+  )
+})
+
+test_that("joint Matrix covariance assembly matches dense reference", {
+
+  d <- make_phi_event_data()
+
+  grid <- c(100, 150, 300)
+
+  expected_blocks <- reference_combine_events(
+    d$del, d$dup, d$cross
+  )
+
+  expected <- reference_meta_phi(
+    expected_blocks, grid
+  )
+
+  combined <- .combineDELDUP(
+    d$del,
+    d$dup,
+    cross_meta = d$cross,
+    use.big.memory = FALSE
+  )
+
+  actual <- .combineBlocks(
+    combined$meta,
+    grid
+  )
+
+  expect_equal(
+    as.matrix(actual),
+    expected,
+    tolerance = 1e-10
+  )
+
+  expect_equal(dim(actual), c(8L, 8L))
+
+  expect_true(isSymmetric(actual))
+})
+
+
+test_that("joint FBM covariance assembly matches dense reference", {
+
+  skip_if_not_installed("bigstatsr")
+
+  d <- make_phi_event_data()
+
+  grid <- c(100, 150, 300)
+
+  fields <- c("HAHA", "HAHB", "HBHB")
+
+  del_fbm <- d$del
+  dup_fbm <- d$dup
+
+  del_fbm$meta[fields] <- phi_to_fbm(
+    d$del$meta[fields]
+  )
+
+  dup_fbm$meta[fields] <- phi_to_fbm(
+    d$dup$meta[fields]
+  )
+
+  cross_fbm <- phi_to_fbm(d$cross)
+
+  expected_blocks <- reference_combine_events(
+    d$del, d$dup, d$cross
+  )
+
+  expected <- reference_meta_phi(
+    expected_blocks, grid
+  )
+
+  combined <- .combineDELDUP(
+    del_fbm,
+    dup_fbm,
+    cross_meta = cross_fbm,
+    use.big.memory = TRUE
+  )
+
+  actual <- .combineBlocks(
+    combined$meta,
+    grid
+  )
+
+  expect_true(inherits(actual, "FBM"))
+
+  expect_equal(
+    actual[, , drop = FALSE],
+    expected,
+    tolerance = 1e-8
+  )
+
+  expect_equal(dim(actual), c(8L, 8L))
+})
+

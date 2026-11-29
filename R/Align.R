@@ -2,8 +2,8 @@
 #' Shift Study-Specific Score Statistics to Aligned Score Statistic
 #'
 #' @description This function takes study-specific score statistics with length
-#' equal to double the number of grids of a single study as input and returns
-#' aligned score statistics with length equal to double the number of meta grids.
+#' equal to the number of grids of a single study as input and returns
+#' aligned score statistics with length equal to the number of meta grids.
 #'
 #' @noRd
 #' @param SS A vector. The score statistic of a single study.
@@ -15,13 +15,24 @@
 .dotMatch <- function(SS, grid.study, grid.meta) {
 
   stopifnot(
-    "`SS` must be a numeric vector" =
-      !missing(SS) && .isNumericVector(SS) && length(SS) > 1L,
     "`grid.study` must be a numeric vector" =
-      !missing(grid.study) && .isNumericVector(grid.study) && length(grid.study) > 1L,
+      !missing(grid.study) &&
+      .isNumericVector(grid.study) &&
+      length(grid.study) > 1L,
+
     "`grid.meta` must be a numeric vector" =
-      !missing(grid.meta) && .isNumericVector(grid.meta) && length(grid.meta) > 1L,
-    "`grid.meta` must contain `grid.study`" = all(grid.study %in% grid.meta))
+      !missing(grid.meta) &&
+      .isNumericVector(grid.meta) &&
+      length(grid.meta) > 1L,
+
+    "`SS` must be a numeric vector with one entry per fragment" =
+      !missing(SS) &&
+      .isNumericVector(SS) &&
+      length(SS) == length(grid.study) - 1L,
+
+    "`grid.meta` must contain `grid.study`" =
+      all(grid.study %in% grid.meta)
+  )
 
   # n_bin_meta <- length(grid.meta) - 1L
   n_bin_study <- length(grid.study) - 1L
@@ -60,6 +71,7 @@
 #' @importFrom methods as
 #'
 #' @keywords internal
+#' @export
 .dotHH.Matrix <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -80,7 +92,10 @@
   index[store_zeros] <- 1L
 
   # Update dup by dup
-  HHm1 <- as(study.HH[index, index], "sparseMatrix")
+  HHm1 <- as(
+    study.HH[index, index, drop = FALSE],
+    "sparseMatrix"
+  )
   HHm1[store_zeros, ] <- Matrix(0, nrow = length(store_zeros), ncol = ncol(HHm1), sparse = TRUE)
   HHm1[, store_zeros] <- Matrix(0, nrow = nrow(HHm1), ncol = length(store_zeros), sparse = TRUE)
 
@@ -96,7 +111,9 @@
 #'
 #' @return An FBM object.
 #' @import bigstatsr
+#'
 #' @keywords internal
+#' @export
 .dotHH.FBM <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -119,28 +136,28 @@
 
   # print(paste0("Start creating matrix with dimension ", 2L*n_bin_meta, " by ", 2L*n_bin_meta))
 
-  HHc <- bigstatsr::FBM(nrow = n_bin_meta,
-                        ncol = n_bin_meta,
-                        type = "double",
-                        init = 0.0)
+  HHc <- FBM(nrow = n_bin_meta,
+             ncol = n_bin_meta,
+             type = "double",
+             init = 0.0)
 
   for (j0 in seq.int(1L, n_bin_meta, by = 100L)) {
     j1 <- min(j0 + 100L - 1L, n_bin_meta)
     cols_meta <- j0:j1
     cols_study <- index[cols_meta]
-    
+
     # pull submatrix into RAM
-    block <- study.HH[index, cols_study]
-    
+    block <- study.HH[index, cols_study, drop = FALSE]
+
     # zero invalid rows
     if (length(store_zeros) > 0L) {
       block[store_zeros, ] <- 0.0
-      
+
       bad_cols <- which(cols_meta %in% store_zeros)
       if (length(bad_cols) > 0L)
         block[, bad_cols] <- 0.0
     }
-    
+
     HHc[, cols_meta] <- block
   }
 
@@ -167,8 +184,9 @@
 #' @return A Matrix.
 #' @importFrom Matrix Matrix
 #' @importFrom methods as
+#'
 #' @keywords internal
-
+#' @export
 .dotHX.Matrix <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -188,7 +206,9 @@
   store_zeros <- which(is.na(index) | {index == 0L} | {index > n_bin_study})
   index[store_zeros] <- 1L
 
-  HXc <- as(study.HX[c(index), ], "sparseMatrix")
+  HXc <- as(
+    study.HX[c(index), , drop = FALSE ],
+    "sparseMatrix")
   HXc[c(store_zeros), ] <-
     Matrix(0, nrow = length(c(store_zeros)),
            ncol = ncol(HXc), sparse = TRUE)
@@ -206,7 +226,9 @@
 #'
 #' @return An FBM object.
 #' @import bigstatsr
+#'
 #' @keywords internal
+#' @export
 .dotHX.FBM <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -226,26 +248,26 @@
   store_zeros <- which(is.na(index) | {index == 0L} | {index > n_bin_study})
   index[store_zeros] <- 1L
 
-  HXc <- bigstatsr::FBM(nrow = n_bin_meta, ncol = ncol(study.HX),
-                        type = "double", init = 0.0)
+  HXc <- FBM(nrow = n_bin_meta, ncol = ncol(study.HX),
+             type = "double", init = 0.0)
 
   for (j0 in seq.int(1L, n_bin_meta, by = 100L)) {
     j1 <- min(j0 + 100L - 1L, n_bin_meta)
     rows_meta <- j0:j1
     rows_study <- index[rows_meta]
-    
+
     # pull submatrix into RAM
-    block <- study.HX[rows_study, ]
-    
+    block <- study.HX[rows_study, , drop = FALSE]
+
     # zero invalid rows
     bad <- which(rows_meta %in% store_zeros)
     if (length(bad) > 0L) {
       block[bad, ] <- 0.0
     }
-    
+
     HXc[rows_meta, ] <- block
   }
-  
+
   HXc
 }
 
@@ -259,53 +281,124 @@
 #' @noRd
 #' @param study.data A list that contains `$grid` a vector of the grid boundaries;
 #'  `$SSA` the score statistic for group A; `$SSB` the score statistic for group
-#'  B; `$HAX` an 2Lxp matrix of H_A x; `$HBX` an 2Lxp matrix of H_B X;
-#'  `$HAHA` an 2Lx2L matrix; `$HAHB` an 2Lx2L matrix; and `$HBHB` an 2Lx2L matrix.
+#'  B; `$HAX` an Lxp matrix of H_A x; `$HBX` an Lxp matrix of H_B X;
+#'  `$HAHA` an LxL matrix; `$HAHB` an LxL matrix; and `$HBHB` an LxL matrix.
 #' @param meta.grid A vector. The grid boundaries of the combined studies.
 #' @return A list. The aligned summary statistics.
 #' @keywords internal
 .alignStudyToMeta <- function(study.data, meta.grid) {
 
+  required_fields <- c(
+    "grid", "SSA", "SSB",
+    "HAHA", "HAHB", "HBHB", "HAX", "HBX"
+  )
+
   stopifnot(
     "`study.data` must be a list of summary statistics in Worker-Output form" =
-      !missing(study.data) && is.list(study.data) &&
-      all(c("grid", "SSA", "SSB", "HAHA", "HAHB", "HBHB", "HAX", "HBX") %in% names(study.data)),
-    "`meta.grid` must be a numeric vector" =
-      !missing(meta.grid) && .isNumericVector(meta.grid) && length(meta.grid) > 1L,
-    "`meta.grid` must contain `grid.study`" = all(study.data$grid %in% meta.grid))
+      !missing(study.data) &&
+      is.list(study.data) &&
+      all(required_fields %in% names(study.data)),
 
-  result <- list()
+    "`meta.grid` must be a numeric vector" =
+      !missing(meta.grid) &&
+      .isNumericVector(meta.grid) &&
+      length(meta.grid) > 1L,
+
+    "`meta.grid` must contain `grid.study`" =
+      all(study.data$grid %in% meta.grid)
+  )
 
   study_grid <- study.data$grid
 
-  result[["grid"]] <- study_grid
-  # update score statistics
-  result[["SSA"]] <-.dotMatch(study.data$SSA, study_grid, meta.grid)
-  result[["SSB"]] <-.dotMatch(study.data$SSB, study_grid, meta.grid)
+  result <- list()
 
-  # update variance-covariance matrix components
-  # sparse matrices sum up to be numeric(0), can't get eigenvalue 0 x 0 matrix
-  result[["HAHA"]] <-.dotHH(study.data$HAHA, study_grid, meta.grid)
+  # Grid corresponding to the aligned summary statistics
+  result$grid <- meta.grid
 
-  if (inherits (study.data$HAHA, "FBM")){
-    file.remove(study.data$HAHA$backingfile)
+  # Align per-base-pair score vectors
+  for (field in c("SSA", "SSB")) {
+    result[[field]] <- .dotMatch(
+      study.data[[field]],
+      study_grid,
+      meta.grid
+    )
   }
 
-  result[["HAHB"]] <-.dotHH(study.data$HAHB, study_grid, meta.grid)
-
-  if (inherits (study.data$HAHB, "FBM")){
-    file.remove(study.data$HAHB$backingfile)
+  # Align covariance components
+  for (field in c("HAHA", "HAHB", "HBHB")) {
+    result[[field]] <- .dotHH(
+      study.data[[field]],
+      study_grid,
+      meta.grid
+    )
   }
 
-  result[["HBHB"]] <-.dotHH(study.data$HBHB, study_grid, meta.grid)
-
-  if (inherits (study.data$HBHB, "FBM")){
-    file.remove(study.data$HBHB$backingfile)
+  # Align covariate adjustment factors
+  for (field in c("HAX", "HBX")) {
+    result[[field]] <- .dotHX(
+      study.data[[field]],
+      study_grid,
+      meta.grid
+    )
   }
-
-  result[["HAX"]] <-.dotHX(study.data$HAX, study_grid, meta.grid)
-  result[["HBX"]] <-.dotHX(study.data$HBX, study_grid, meta.grid)
 
   result
 }
 
+#' Align All Summary Statistics from a Single Study
+#'
+#' @param study.data A chromosome-specific list of
+#'   study-specific summary statistics.
+#' @param meta.grid A numeric vector of federated
+#'   fragment boundaries.
+#' @return A list of aligned summary statistics,
+#'   preserving the event-specific organization.
+#' @noRd
+.alignAllStudyToMeta <- function(study.data, meta.grid) {
+
+  result <- list()
+
+  types <- intersect(
+    c("DEL", "DUP"),
+    names(study.data)
+  )
+
+  # Align event-specific summary statistics
+  for (type in types) {
+    result[[type]] <- .alignStudyToMeta(
+      study.data[[type]],
+      meta.grid
+    )
+  }
+
+  # Align cross-event covariance components
+  if (all(c("DEL", "DUP") %in% types)) {
+
+    cross_fields <- c(
+      "HAHA", "HAHB", "HBHA", "HBHB"
+    )
+
+    stopifnot(
+      "Cross-event covariance components are required" =
+        is.list(study.data$DUPDEL) &&
+        all(cross_fields %in% names(study.data$DUPDEL)),
+
+      "DEL and DUP must share the same study-specific grid" =
+        identical(
+          study.data$DEL$grid,
+          study.data$DUP$grid
+        )
+    )
+
+    study_grid <- study.data$DUP$grid
+
+    result$DUPDEL <- lapply(
+      study.data$DUPDEL[cross_fields],
+      .dotHH,
+      grid.study = study_grid,
+      grid.meta = meta.grid
+    )
+  }
+
+  result
+}

@@ -2,7 +2,7 @@
 % Please edit documentation in R/Worker.R
 \name{get_SS}
 \alias{get_SS}
-\title{Procedure for Estimating Score Statistic and Covariance Matrix Components}
+\title{Generate Study-Specific Summary Statistics for Federated CNV Association Analysis}
 \usage{
 get_SS(
   cnvData,
@@ -18,69 +18,124 @@ get_SS(
 )
 }
 \arguments{
-\item{cnvData}{A data.frame object. The CNV event data.}
+\item{cnvData}{A data.frame containing CNV event data.}
 
-\item{phenoData}{A data.frame object. The phenotype data.}
+\item{phenoData}{A data.frame containing phenotype data.}
 
-\item{cutoff.dup}{A numeric scalar. The cutoff at which TYPE values are deemed
-to be duplicates.}
+\item{cutoff.dup}{A numeric scalar specifying the copy number
+threshold above which CNV events are classified as duplications.}
 
-\item{cutoff.del}{A numeric scalar. The cutoff at which TYPE values are deemed
-to be deletions}
+\item{cutoff.del}{A numeric scalar specifying the copy number
+threshold below which CNV events are classified as deletions.
+Must be less than or equal to \code{cutoff.dup}.}
 
-\item{formula}{A formula object. The model. Must be of the form LHS ~ RHS.}
+\item{formula}{A formula of the form \code{LHS ~ RHS} specifying
+the phenotype and covariates for the null regression model.}
 
-\item{covData}{A data.frame object. The covariates. Must include column ID.}
+\item{covData}{A data.frame containing covariate data.
+Must include the column \code{ID}.}
 
-\item{phenoType}{A character object. Must be one of "bin" or "cont" indicating
-that that phenotype of interest is binary or continuous, respectively.}
+\item{phenoType}{A character string specifying the phenotype type:
+\code{"bin"} for binary phenotypes or \code{"cont"} for
+continuous phenotypes.}
 
-\item{chr}{A character of integer object. If character, must be "all" indicating
-all chromosomes present in \code{cnvData}. If integer, one or more chromosomes
-present in \code{cnvData}. The score statistic and variance components will be
-returned only for those chromosomes specified here.}
+\item{chr}{An integer vector specifying one or more chromosomes
+to analyze, or \code{"all"} (default) to analyze all chromosomes
+present in \code{cnvData}.}
 
-\item{use.big.memory}{A logical. If TRUE, large matrix objects are handled
-as file-backed matrices. Using the feature significantly impacts
-computation speed and should be used only when matrices are too large
-to store in RAM.}
+\item{use.big.memory}{A logical indicating whether large matrix
+components should be stored as file-backed matrices.
+The default is \code{FALSE}, which uses in-memory matrices.}
 
-\item{save_dir}{A directory path where summary statistics will be saved. If
-use.big.memory equal to TRUE, must provide a relative path, the folder will
-be created inside the current working directory (getwd()). For example,
-"study1" will create ~/study1 directory.}
+\item{save_dir}{A character string specifying the directory in
+which summary statistics will be saved. Required when
+\code{use.big.memory = TRUE}. When \code{NULL} (default),
+in-memory results are returned without being saved to disk.}
 }
 \value{
-A nested list of chromosome-specific summary statistics.
+A nested list of chromosome-specific summary statistics,
+with chromosome names such as \code{chr1} and \code{chr2}.
 Each chromosome contains one or both of the named elements
-\code{DEL} and \code{DUP}, depending on which CNV types
-satisfy their respective frequency cutoffs.
-Each event-specific element contains:
+\code{DEL} and \code{DUP}, depending on the CNV event types
+present. Each event-specific element contains:
 \describe{
-\item{grid}{A vector of genomic grid boundaries.}
-\item{SSA}{The score statistics for group A.}
-\item{SSB}{The score statistics for group B.}
-\item{HAHA}{A \eqn{2L \times 2L} covariance matrix.}
-\item{HAHB}{A \eqn{2L \times 2L} cross-covariance matrix.}
-\item{HBHB}{A \eqn{2L \times 2L} covariance matrix.}
-\item{HAX}{A \eqn{2L \times p} matrix of \eqn{H_A^T X}.}
-\item{HBX}{A \eqn{2L \times p} matrix of \eqn{H_B^T X}.}
+\item{grid}{A numeric vector of genomic fragment boundaries
+of length \eqn{L+1}.}
+\item{SSA}{A vector of fragment-level score statistics
+for group A of length \eqn{L}.}
+\item{SSB}{A vector of fragment-level score statistics
+for group B of length \eqn{L}.}
+\item{HAHA}{An \eqn{L \times L} variance-covariance
+matrix component for group A.}
+\item{HAHB}{An \eqn{L \times L} cross-covariance
+matrix component between groups A and B.}
+\item{HBHB}{An \eqn{L \times L} variance-covariance
+matrix component for group B.}
+\item{HAX}{An \eqn{L \times p} covariate-adjustment
+matrix component for group A.}
+\item{HBX}{An \eqn{L \times p} covariate-adjustment
+matrix component for group B.}
 }
-where \eqn{L} is the number of genomic fragments and \eqn{p}
-is the number of covariates in the design matrix.
+Here, \eqn{L} is the number of study-specific genomic fragments
+and \eqn{p} is the number of columns in the covariate design
+matrix, including the intercept if present.
+
+When both DEL and DUP are present, an additional element
+\code{DUPDEL} contains four \eqn{L \times L} cross-event
+covariance matrix components:
+\describe{
+\item{HAHA}{Between duplication group A and deletion group A.}
+\item{HAHB}{Between duplication group A and deletion group B.}
+\item{HBHA}{Between duplication group B and deletion group A.}
+\item{HBHB}{Between duplication group B and deletion group B.}
+}
+The rows of these components correspond to duplication fragments
+and the columns correspond to deletion fragments.
 
 The returned list also has an \code{SS_info} attribute containing
-chromosome-level association test results.
+the function call, analysis parameters, analyzed chromosomes,
+and chromosome-level association test results.
 }
 \description{
-Estimate the summary statistic and variance components for each chromosome.
+Generate portable summary statistics from individual-level CNV,
+phenotype, and covariate data for subsequent federated CNV
+association analysis using \code{\link{FedCONCUR}}.
 }
 \details{
-CNV deletions (DEL) and duplications (DUP) are processed separately.
-For each chromosome, summary statistics are generated only for
-CNV types that satisfy their respective frequency cutoffs.
-A chromosome may therefore contain DEL statistics, DUP statistics,
-or both. CNV types that do not meet the cutoff are omitted.
+For each chromosome, study-specific genomic fragments are defined
+using CNV breakpoints. Fragment-level score statistics and
+variance-covariance matrix components are then computed separately
+for deletions (DEL) and duplications (DUP).
+
+Within each CNV event type, group A represents fragments exceeding
+the specified copy number deviation threshold, while group B
+represents fragments with an additional copy number deviation
+of one unit. These groups accommodate different levels of copy
+number variation.
+
+Summary statistics are generated only for CNV event types present
+under the specified copy number thresholds. When both event types
+are present, additional cross-event covariance components are
+generated to account for the dependence between deletion and
+duplication score statistics.
+
+The same duplication and deletion cutoffs should be used across
+participating studies to ensure that their summary statistics are
+comparable for federated analysis.
+
+By default, matrix components are stored as in-memory matrix objects.
+For genomic regions containing a large number of fragments,
+file-backed matrices (FBMs) can be used to reduce memory requirements.
+This option introduces additional computational and disk I/O overhead
+and is primarily intended for analyses where the matrix components
+may exceed available memory.
+
+When \code{save_dir} is specified, the summary statistics are
+automatically saved to the specified directory. Alternatively,
+in-memory results can be saved subsequently using
+\code{\link{save_res}}. For file-backed results, the complete output
+directory, including both the backing files and their associated
+metadata files, must be retained for subsequent federated analysis.
 }
 \examples{
 # Load example data
@@ -90,6 +145,7 @@ cutoff.dup <- 2
 cutoff.del <- 2
 formula_bin <- PHEB ~ SEX + X
 
+# Generate study-specific summary statistics
 s1_SS <- get_SS(
   cnvData = study1$cnv,
   phenoData = study1$pheno,
@@ -100,12 +156,19 @@ s1_SS <- get_SS(
   phenoType = "bin",
   chr = 1,
   use.big.memory = FALSE,
-  save_dir = NULL # Output not saved, need to be specified
+  save_dir = NULL
 )
 
-# Output is a list of summary statistics
+# Inspect chromosome-specific summary statistics
 names(s1_SS)
 names(s1_SS$chr1)
 names(s1_SS$chr1$DEL)
+
+# Inspect analysis information and study-specific test results
 attr(s1_SS, "SS_info")
+
+}
+\seealso{
+\code{\link{FedCONCUR}}, \code{\link{save_res}},
+\code{\link{load_chr_stats}}
 }

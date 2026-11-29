@@ -1,18 +1,25 @@
-# Meta step internal functions
-
-#' Compute Test Statistic TS for Meta
+#' Compute the Federated Test Statistic for One CNV Event Type
 #'
-#' @noRd
-#' @param meta.data A list of lists of summary statistics that contains `$grid`
-#' a vector of the grid boundaries; `$SSA` the aligned score statistic for group A;
-#' `$SSB` the aligned score statistic for group B; `$HAX` the aligned matrix of HAX;
-#' `$HBX` the aligned matrix of HBX.
-#' @param meta.grid A vector. The grid boundaries of the combined studies.
+#' Aggregate aligned fragment-level score statistics across
+#' participating studies and compute the federated test statistic
+#' using the common genomic fragment lengths.
 #'
-#' @return A list that contains `meta` object with scalar `TS`.
+#' @param meta.data A list containing aligned study-specific summary
+#'   statistics for a single CNV event type (DEL or DUP), together
+#'   with a \code{meta} element for storing aggregated results.
+#'   Each study-specific element must contain \code{SSA} and
+#'   \code{SSB}, the aligned score statistics for groups A and B,
+#'   respectively.
+#' @param meta.grid A numeric vector of common genomic fragment
+#'   boundaries across participating studies.
+#'
+#' @return The updated \code{meta.data} list with the federated
+#'   test statistic stored in \code{meta$TS}. Study-specific
+#'   \code{SSA} and \code{SSB} are removed after aggregation.
+#'   Other summary statistic components are retained.
+#'
 #' @include Worker.R
-#' @keywords internal
-
+#' @noRd
 .computeTSMeta <- function(meta.data, meta.grid) {
 
   meta_obj <- which(names(meta.data) == "meta")
@@ -49,7 +56,8 @@
 #' @return A vector. Eigenvalues
 #'
 #' @importFrom rlang %||%
-#' @import RSpectra
+#' @importFrom RSpectra eigs_sym
+#' @export
 #' @keywords internal
 .eigen.Matrix <- function(phi, .force_method = NULL, ...) {
 
@@ -58,7 +66,11 @@
 
   if (method == "base") {
     ee_values <- tryCatch(
-      eigen(phi, only.values = TRUE)$values,
+      eigen(
+        phi,
+        symmetric = TRUE,
+        only.values = TRUE
+      )$values,
       error = function(e) {
         stop("unable to obtain eigenvalues\n\t", e$message, call. = FALSE)
       }
@@ -69,7 +81,7 @@
 
     while (all(abs(ee_values) > 1e-8)) {
       ee_values <- tryCatch(
-        RSpectra::eigs_sym(phi, k=k, opts = list(retvec = FALSE))$values,
+        eigs_sym(phi, k=k, opts = list(retvec = FALSE))$values,
         error = function(e) {
           stop("unable to obtain eigenvalues using RSpectra\n\t", e$message, call. = FALSE)
         }
@@ -79,10 +91,17 @@
       k <- min(nrow(phi), k + 500L)
 
       if(k == nrow(phi)){
-        warning("Phi is expected to be sparse, the input Phi is not sparse")
+        warning(
+          "Unable to truncate the eigenvalue spectrum; ",
+          "falling back to full eigendecomposition."
+        )
 
         ee_values <- tryCatch(
-          eigen(phi, only.values = TRUE)$values,
+          eigen(
+            phi,
+            symmetric = TRUE,
+            only.values = TRUE
+          )$values,
           error = function(e) {
             stop("unable to obtain eigenvalues\n\t", e$message, call. = FALSE)
             })
@@ -106,7 +125,9 @@
 #' @return A vector. Eigenvalues
 #'
 #' @import bigstatsr
-#'
+#' @importFrom bigalgebra dgeev
+#' @importFrom bigmemory big.matrix
+#' @export
 #' @keywords internal
 
 .eigen.FBM <- function(phi, ...) {
@@ -117,33 +138,39 @@
 
   wr <- matrix(0.0, nrow = n, ncol = 1L)
   wi <- matrix(0.0, nrow = n, ncol = 1L)
-  vl <- bigmemory::big.matrix(1L, n, type = "double", init = 0.0)
-  work <- bigmemory::big.matrix(1L, n, type = "double", init = 0.0)
+  vl <- big.matrix(1L, n, type = "double", init = 0.0)
+  work <- big.matrix(1L, n, type = "double", init = 0.0)
   tryCatch(
-    bigalgebra::dgeev(JOBVL = "N", JOBVR = "N",
-                      N = n,
-                      A = phi,
-                      WR = wr, WI = wi,
-                      VL = vl, LDVL = 1, LDVR = 1,
-                      WORK = work, LWORK = -1),
+    dgeev(JOBVL = "N", JOBVR = "N",
+          N = n, A = phi,
+          WR = wr, WI = wi,
+          VL = vl, LDVL = 1, LDVR = 1,
+          WORK = work, LWORK = -1),
     error = function(e) {
       stop("unable to determine size of work matrix for eigen decomposition\n\t",
            e$message, call. = FALSE)
     })
   lwork <- work[1L, 1L]
 
-  work <- bigmemory::big.matrix(1L, lwork, type = "double", init = 0.0)
+  work <- big.matrix(1L, lwork, type = "double", init = 0.0)
   tryCatch(
-    bigalgebra::dgeev(JOBVL = "N", JOBVR = "N",
-                      N = n,
-                      A = phi,
-                      WR = wr, WI = wi,
-                      VL = vl, LDVL = 1, LDVR = 1,
-                      WORK = work, LWORK = lwork),
+    dgeev(JOBVL = "N", JOBVR = "N",
+          N = n, A = phi,
+          WR = wr, WI = wi,
+          VL = vl, LDVL = 1, LDVR = 1,
+          WORK = work, LWORK = lwork),
     error = function(e) {
       stop("unable to complete eigen decomposition\n\t",
            e$message, call. = FALSE)
     })
+
+  if (any(abs(wi) > 1e-8)) {
+    warning(
+      "Non-negligible imaginary components detected ",
+      "during eigendecomposition."
+    )
+  }
+
   drop(wr)
 }
 
@@ -171,17 +198,23 @@
       .isNumericVector(lambda)
   )
 
+  if (any(lambda < -1e-8)) {
+    warning(
+      "Negative eigenvalues detected in the covariance matrix."
+    )
+  }
+
   lambda <- lambda[abs(lambda) >= 1e-8]
 
   if (length(lambda) == 0L) stop("all eigenvalues are 0", call. = FALSE)
 
-  pv_davies <- tryCatch(CompQuadForm::davies(q, lambda = lambda)$Qq,
+  pv_davies <- tryCatch(davies(q, lambda = lambda)$Qq,
                         error = function(e) {
                           stop("unable to complete davies in ", method, "\n\t",
                                e$message, call. = FALSE)
                         })
 
-  pv_liu <- tryCatch(CompQuadForm::liu(q, lambda = lambda),
+  pv_liu <- tryCatch(liu(q, lambda = lambda),
                      error = function(e) {
                        stop("unable to complete liu in ", method, "\n\t",
                             e$message, call. = FALSE)
@@ -191,20 +224,72 @@
 
 }
 
-# Worker -> Align -> Meta
-#' Input a list of study-specific summary statistics in worker output format,
-#' output p-values.
+#' Perform Federated CNV Association Analysis
 #'
-#' @param ... One or more summary statistics lists as generated by get_SS
-#' each for different studies.
+#' Perform federated CNV association analysis by combining
+#' study-specific summary statistics from multiple studies without
+#' requiring individual-level data sharing.
 #'
-#' @return A named numeric vector. Element "davies" contains the probability
-#'   as estimated by CompQuadForm::davies(); element "liu" contains the
-#'   probability as estimated by CompQuadForm::liu().
+#' @details
+#' This function is intended for use at the coordinating center
+#' of a federated analysis. Study-specific summary statistics can
+#' be obtained directly from \code{\link{get_SS}} or retrieved from
+#' saved files using \code{\link{load_chr_stats}}.
+#'
+#' The function constructs a common genomic fragment grid from
+#' study-specific fragment boundaries, aligns the summary statistics
+#' to the common grid, and aggregates the aligned score statistics
+#' and covariance matrix components. Covariate adjustment is performed
+#' separately for each study before covariance aggregation, allowing
+#' participating studies to have different covariate sets and
+#' covariate effects.
+#'
+#' Participating studies may contain deletion (DEL) statistics,
+#' duplication (DUP) statistics, or both. When both event types
+#' are present within a study, the corresponding cross-event
+#' covariance components (\code{DUPDEL}) must also be provided.
+#' These components account for the dependence between deletion
+#' and duplication score statistics in the federated association test.
+#'
+#' Fragment-length weighting is applied using the common genomic
+#' fragment grid after alignment and aggregation.
+#'
+#' Both in-memory and file-backed matrix representations are
+#' supported. If any participating study contains file-backed
+#' matrices, the remaining in-memory matrix components are
+#' automatically converted to file-backed matrices, and the
+#' federated analysis is performed using the file-backed
+#' implementation.
+#'
+#' @param ... Two or more chromosome-specific lists of summary
+#'   statistics from different studies, as generated by
+#'   \code{get_SS()} or retrieved using \code{load_chr_stats()}.
+#'   All inputs must correspond to the same chromosome and use
+#'   consistent genomic coordinates, phenotype definitions, and
+#'   CNV copy number thresholds.
+#'
+#' @return A named numeric vector containing two p-values for
+#'   the federated CNV association test:
+#'   \describe{
+#'     \item{davies}{The p-value calculated using Davies' method
+#'       via \code{CompQuadForm::davies()}.}
+#'     \item{liu}{The p-value calculated using Liu's moment-matching
+#'       approximation via \code{CompQuadForm::liu()}.}
+#'   }
+#'   Both methods evaluate the null distribution of the federated
+#'   test statistic as a weighted sum of independent chi-squared
+#'   random variables. Davies' method is generally recommended for inference,
+#'   while Liu's approximation provides an alternative when
+#'   numerical difficulties arise with Davies' method.
+#'
+#' @seealso \code{\link{get_SS}}, \code{\link{save_res}},
+#'   \code{\link{load_chr_stats}}
+#'
 #' @name FedCONCUR
-#' @include Sum.R Phi.R
+#' @include Align.R Sum.R Phi.R
+#'
 #' @examples
-#' # Example: federated meta-analysis with two studies
+#' # Example: federated association analysis with two studies
 #' data(study1)
 #' data(study2)
 #'
@@ -212,7 +297,7 @@
 #' cutoff.del <- 2
 #' formula_bin <- PHEB ~ SEX + X
 #'
-#' # Generate summary statistics for each study
+#' # Worker site 1: generate study-specific summary statistics
 #' s1_SS <- get_SS(
 #'   cnvData = study1$cnv,
 #'   phenoData = study1$pheno,
@@ -226,6 +311,7 @@
 #'   save_dir = NULL
 #' )
 #'
+#' # Worker site 2: generate study-specific summary statistics
 #' s2_SS <- get_SS(
 #'   cnvData = study2$cnv,
 #'   phenoData = study2$pheno,
@@ -239,18 +325,21 @@
 #'   save_dir = NULL
 #' )
 #'
-#' # Combine study-specific summary statistics
+#' # Coordinating center: perform federated association analysis
 #' res_p <- FedCONCUR(s1_SS$chr1, s2_SS$chr1)
 #' res_p
+#'
 #' @export
-
 FedCONCUR <- function(...) {
-
   meta.data <- list(...)
 
   required_fields <- c(
     "grid", "SSA", "SSB",
     "HAHA", "HAHB", "HBHB", "HAX", "HBX"
+  )
+
+  required_cross_fields <- c(
+    "HAHA", "HAHB", "HBHA", "HBHB"
   )
 
   valid_study <- function(x) {
@@ -259,52 +348,110 @@ FedCONCUR <- function(...) {
     types <- intersect(c("DEL", "DUP"), names(x))
     if (length(types) == 0L) return(FALSE)
 
-    all(vapply(types, function(type) {
+    # Validate event-specific summary statistics
+    valid_events <- all(vapply(types, function(type) {
       is.list(x[[type]]) &&
         all(required_fields %in% names(x[[type]]))
     }, logical(1)))
+
+    if (!valid_events) return(FALSE)
+
+    # Require cross-event components when both events exist
+    if (all(c("DEL", "DUP") %in% types)) {
+      return(
+        is.list(x$DUPDEL) &&
+          all(required_cross_fields %in% names(x$DUPDEL))
+      )
+    }
+
+    TRUE
   }
 
   stopifnot(
     "At least two studies are required" =
       length(meta.data) > 1L,
-    "Each study must contain valid DEL and/or DUP statistics" =
+    "Each study must contain valid event-specific and, when required, cross-event summary statistics" =
       all(vapply(meta.data, valid_study, logical(1)))
   )
 
-  # Collect available event types across studies
-  meta <- lapply(c("DEL", "DUP"), function(type) {
-    Filter(
-      Negate(is.null),
-      lapply(meta.data, `[[`, type)
-    )
-  })
-  names(meta) <- c("DEL", "DUP")
+  use.big.memory <- any(vapply(
+    meta.data,
+    .hasFBM,
+    logical(1)
+  ))
 
-  meta <- Filter(function(x) length(x) > 0L, meta)
+  if (use.big.memory) {
+    meta.data <- lapply(meta.data, .convertStudyToFBM)
+  }
+
+  # Identify available event types across studies
+  event_types <- c("DEL", "DUP")
+
+  available_types <- event_types[vapply(
+    event_types,
+    function(type) {
+      any(vapply(meta.data, function(study) {
+        !is.null(study[[type]])
+      }, logical(1)))
+    },
+    logical(1)
+  )]
 
   # Construct a common grid from all available event types
   meta_grid <- sort(unique(unlist(
-    lapply(meta, function(studies) {
-      lapply(studies, `[[`, "grid")
+    lapply(meta.data, function(study) {
+      types <- intersect(event_types, names(study))
+      lapply(study[types], `[[`, "grid")
     })
   )))
 
-  # Process each available event type
-  for (type in names(meta)) {
+  # Align study-specific summary statistics to the federated grid
+  aligned.data <- lapply(
+    meta.data,
+    .alignAllStudyToMeta,
+    meta.grid = meta_grid
+  )
 
-    meta[[type]] <- lapply(
-      meta[[type]],
-      .alignStudyToMeta,
-      meta.grid = meta_grid
+  # Aggregate covariate-adjusted cross-event covariance components
+  cross_meta <- .sumCrossHH(
+    aligned.data,
+    use.big.memory = use.big.memory
+  )
+
+  # Regroup aligned summary statistics by event type
+  meta <- lapply(available_types, function(type) {
+    Filter(
+      Negate(is.null),
+      lapply(aligned.data, `[[`, type)
     )
+  })
+
+  names(meta) <- available_types
+  # Aggregate within-event summary statistics
+  for (type in names(meta)) {
 
     meta[[type]]$meta <- list()
 
-    meta[[type]] <- .computeTSMeta(meta[[type]], meta_grid)
-    meta[[type]] <- .sumHAHA(meta[[type]])
-    meta[[type]] <- .sumHAHB(meta[[type]])
-    meta[[type]] <- .sumHBHB(meta[[type]])
+    meta[[type]] <- .computeTSMeta(
+      meta[[type]],
+      meta_grid
+    )
+
+    meta[[type]] <- .sumHAHA(
+      meta[[type]],
+      use.big.memory = use.big.memory
+    )
+
+    meta[[type]] <- .sumHAHB(
+      meta[[type]],
+      use.big.memory = use.big.memory
+    )
+
+    meta[[type]] <- .sumHBHB(
+      meta[[type]],
+      use.big.memory = use.big.memory
+    )
+
     meta[[type]] <- .rmStudies(meta[[type]])
   }
 
@@ -317,11 +464,16 @@ FedCONCUR <- function(...) {
 
   # Combine covariance blocks only if both types exist
   if (all(c("DEL", "DUP") %in% names(meta))) {
+
     combined <- .combineDELDUP(
       meta$DEL,
-      meta$DUP
+      meta$DUP,
+      cross_meta = cross_meta,
+      use.big.memory = use.big.memory
     )
+
   } else {
+
     combined <- meta[[1L]]
   }
 
@@ -332,22 +484,35 @@ FedCONCUR <- function(...) {
 
   .getPValues(
     q = TSmeta,
-    lambda = ee_meta,
-    method = "meta"
+    lambda = ee_meta
   )
 }
 
 
-#' Load summary statistics (FBM + RDS or all-in-RDS)
+#' Retrieve saved study-specific summary statistics
 #'
-#' @param chr_name A character. Chromosome name, e.g. "chr1".
-#' @param save_dir A directory path where summary statistics were saved.
-#' @param use.big.memory Logical. If \code{TRUE}, load FBMs plus small RDS;
-#'   if \code{FALSE}, load full list from \code{SS.rds}.
+#' @param chr_name A character. Chromosome name, e.g. \code{"chr1"}.
+#' @param save_dir A directory path where study-specific summary
+#'   statistics were saved.
+#' @param use.big.memory Logical. If \code{TRUE}, reattach file-backed
+#'   matrices and load the accompanying RDS files, if applicable.
+#'   If \code{FALSE}, load summary statistics from \code{SS.rds} files.
+#'   The value must match the storage format used when saving the
+#'   summary statistics.
 #'
-#' @return A list with elements \code{DUP} and \code{DEL}, each containing
-#'   summary statistics identical in structure to the Worker output.
-#' @describeIn Meta A convenient function to retrieve Worker result
+#' @return A list of chromosome-specific summary statistics with
+#'   elements \code{DUP} and/or \code{DEL}, depending on the available
+#'   CNV event types. When both event types are present, the list
+#'   also contains \code{DUPDEL}, which stores the cross-event
+#'   covariance components. The returned list has the same structure
+#'   as the chromosome-specific output from \code{get_SS()} and can
+#'   be directly supplied to \code{FedCONCUR()}.
+#'
+#' @details When both deletion and duplication summary statistics
+#'   are present, the corresponding cross-event covariance
+#'   components are required.
+#'
+#' @describeIn Meta Retrieve saved study-specific summary statistics.
 #' @importFrom stats setNames
 #' @examples
 #' # Example: federated meta-analysis with two studies, loading study 1 summary statistics
@@ -373,11 +538,10 @@ FedCONCUR <- function(...) {
 #' )
 #'
 #' tmp <- withr::local_tempdir()
-#' chr_name <- "chr1"
-#' chr_dir <- file.path(tmp, chr_name)
-#' res_s1 <- save_res(s1_SS, chr_dir)
+#' save_dir <- file.path(tmp, "study1")
+#' res_s1 <- save_res(s1_SS, save_dir)
 #'
-#' loaded_s1 <- load_chr_stats("chr1",chr_dir)
+#' loaded_s1 <- load_chr_stats("chr1", save_dir)
 #'
 #' s2_SS <- get_SS(
 #'   cnvData = study2$cnv,
@@ -397,16 +561,20 @@ FedCONCUR <- function(...) {
 #' res_p
 #' @export
 load_chr_stats <- function(chr_name, save_dir, use.big.memory = FALSE) {
+
   stopifnot(
     "`save_dir` must be provided" =
-      !is.null(save_dir),
+      !missing(save_dir) && !is.null(save_dir),
+
     "`chr_name` must be specified" =
       !missing(chr_name)
-    )
+  )
+
   chr_dir <- file.path(save_dir, chr_name)
 
   if (!dir.exists(chr_dir)) {
-    stop("Chromosome directory not found: ", chr_dir, call. = FALSE)
+    stop("Chromosome directory not found: ", chr_dir,
+         call. = FALSE)
   }
 
   load_one_type <- function(type) {
@@ -414,85 +582,187 @@ load_chr_stats <- function(chr_name, save_dir, use.big.memory = FALSE) {
     type_dir <- file.path(chr_dir, type)
 
     if (!dir.exists(type_dir)) {
-      stop("CNV type directory not found: ", type_dir, call. = FALSE)
+      stop("CNV type directory not found: ", type_dir,
+           call. = FALSE)
     }
 
-    fbm_names <- c("HAHA", "HAHB", "HBHB", "HAX", "HBX")
+    # Define expected components for each type
+    if (type == "DUPDEL") {
+
+      fbm_names <- c("HAHA", "HAHB", "HBHA", "HBHB")
+      rds_names <- character(0)
+
+    } else {
+
+      fbm_names <- c("HAHA", "HAHB", "HBHB", "HAX", "HBX")
+      rds_names <- c("grid", "SSA", "SSB")
+    }
+
+    required_fields <- c(rds_names, fbm_names)
 
     # List all files in the directory
     files_in_dir <- dir(type_dir)
 
-    # Append .rds extension
     fbm_files <- paste0(fbm_names, ".rds")
 
-    # Find which are present
     found <- fbm_files[fbm_files %in% files_in_dir]
-    missing <- setdiff(fbm_files, found)
-
-    # if false, found FBMs > 0, message... sure about FBM false?
-    # if true, print messages, specific names of FBM files, wo_FBM..
+    missing_files <- setdiff(fbm_files, found)
 
     if (isTRUE(use.big.memory)) {
+
       # Case 1: big.memory = TRUE
 
-      # check if SS small file exists
-      file_name <- "wo_FBM.rds"
-      if (file_name %in% files_in_dir) {
-        message("Found Small Statistics Bundle: ", file_name, " in ", type_dir)
-      } else {
-        stop("Missing Small Statistics Bundle: ", file_name, " in ", type_dir,
-             call. = FALSE)
+      small_stats <- list()
+
+      # Only DEL and DUP have small statistics
+      if (length(rds_names) > 0L) {
+
+        file_name <- "wo_FBM.rds"
+
+        if (file_name %in% files_in_dir) {
+
+          message(
+            "Found Small Statistics Bundle: ",
+            file_name, " in ", type_dir
+          )
+
+        } else {
+
+          stop(
+            "Missing Small Statistics Bundle: ",
+            file_name, " in ", type_dir,
+            call. = FALSE
+          )
+        }
+
+        small_stats <- readRDS(
+          file.path(type_dir, file_name)
+        )
+
+        if (!is.list(small_stats) ||
+            !all(rds_names %in% names(small_stats))) {
+
+          stop(
+            "Invalid Small Statistics Bundle in ",
+            type_dir,
+            call. = FALSE
+          )
+        }
       }
 
-      # Load the small objects bundle
-      small_stats <- readRDS(file.path(type_dir, file_name))
+      # Check whether all required FBMs exist
+      if (length(missing_files) > 0L) {
 
-      # check if FBMs exist
-      if (length(missing) > 0) {
-        stop("Missing FBM files in ", type_dir, ":\n  - ",
-             paste(missing, collapse = "\n  - "), call. = FALSE)
-      }else{
-        message("Found FBM Files in ", type_dir, ": ",
-                paste(found, collapse = ", "))
+        stop(
+          "Missing FBM files in ", type_dir, ":\n  - ",
+          paste(missing_files, collapse = "\n  - "),
+          call. = FALSE
+        )
+
+      } else {
+
+        message(
+          "Found FBM Files in ", type_dir, ": ",
+          paste(found, collapse = ", ")
+        )
       }
 
       # Reattach FBMs from their .rds metadata
       fbm_stats <- lapply(fbm_names, function(nm) {
-        bigstatsr::big_attach(file.path(type_dir, paste0(nm, ".rds")))
+
+        bigstatsr::big_attach(
+          file.path(type_dir, paste0(nm, ".rds"))
+        )
       })
+
       names(fbm_stats) <- fbm_names
 
-      c(small_stats, fbm_stats)
+      stats <- c(small_stats, fbm_stats)
 
     } else {
+
       # Case 2: big.memory = FALSE
 
-      # remind if they want to use big memory when FBMs exist
-      if(length(found) > 0){
-        message("FBM Files are present in ", type_dir,
-                " but will be ignored because use.big.memory = FALSE.")
+      if (length(found) > 0L) {
+
+        message(
+          "FBM Files are present in ", type_dir,
+          " but will be ignored because ",
+          "use.big.memory = FALSE."
+        )
       }
 
-      # check if SS exist
-      file_name2 <- "SS.rds"
-      if (file_name2 %in% files_in_dir) {
-        message("Found Summary Statistics (Matrices Version): ",
-                file_name2, " in ", type_dir)
+      file_name <- "SS.rds"
+
+      if (file_name %in% files_in_dir) {
+
+        message(
+          "Found Summary Statistics (Matrices Version): ",
+          file_name, " in ", type_dir
+        )
+
       } else {
-        stop("Missing Summary Statistics (Matrices Version): ",
-             file_name2, " in ", type_dir, call. = FALSE)
+
+        stop(
+          "Missing Summary Statistics (Matrices Version): ",
+          file_name, " in ", type_dir,
+          call. = FALSE
+        )
       }
-      readRDS(file.path(type_dir, file_name2))
+
+      stats <- readRDS(file.path(type_dir, file_name))
     }
+
+    # Validate loaded summary statistics
+    if (!is.list(stats) ||
+        !all(required_fields %in% names(stats))) {
+
+      stop(
+        "Incomplete summary statistics in ", type_dir,
+        call. = FALSE
+      )
+    }
+
+    stats[required_fields]
   }
 
-  available_types <- c("DUP", "DEL")[
-    dir.exists(file.path(chr_dir, c("DUP", "DEL")))
+  # Identify available within-event statistics
+  event_types <- c("DUP", "DEL")
+
+  available_types <- event_types[
+    dir.exists(file.path(chr_dir, event_types))
   ]
 
   if (length(available_types) == 0L) {
+
     stop(
       "No DEL or DUP directories found in: ",
+      chr_dir,
+      call. = FALSE
+    )
+  }
+
+  # Check cross-event statistics
+  has_cross <- dir.exists(file.path(chr_dir, "DUPDEL"))
+
+  if (all(c("DUP", "DEL") %in% available_types)) {
+
+    if (!has_cross) {
+
+      stop(
+        "Missing DUPDEL directory in: ", chr_dir,
+        ". Cross-event covariance components are required ",
+        "when both DEL and DUP are present.",
+        call. = FALSE
+      )
+    }
+
+    available_types <- c(available_types, "DUPDEL")
+
+  } else if (has_cross) {
+
+    stop(
+      "DUPDEL directory found without both DEL and DUP in: ",
       chr_dir,
       call. = FALSE
     )

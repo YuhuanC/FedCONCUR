@@ -103,12 +103,12 @@
   n_studies <- length(meta.data)
   idx <- c(1L:n_studies)[-meta_obj]
 
-  xx <- bigstatsr::big_tcrossprodSelf(meta.data[[idx[1L]]][[HX]])
+  xx <- big_tcrossprodSelf(meta.data[[idx[1L]]][[HX]])
 
-  sum_HH <- bigstatsr::FBM(nrow = nrow(xx), ncol = ncol(xx),
-                           type = "double", init = 0.0)
+  sum_HH <- FBM(nrow = nrow(xx), ncol = ncol(xx),
+                type = "double", init = 0.0)
 
-  tmp <- bigstatsr::big_apply(
+  tmp <- big_apply(
     X = meta.data[[idx[1L]]][[HH]],
     a.FUN = function(X, ind, xx, sum_HH) {
       sum_HH[, ind] <- X[, ind] - xx[, ind]
@@ -123,9 +123,9 @@
   meta.data[[idx[1L]]][[HH]] <- NULL
 
   for (i in idx[-1L]) {
-    xx <- bigstatsr::big_tcrossprodSelf(meta.data[[i]][[HX]])
+    xx <- big_tcrossprodSelf(meta.data[[i]][[HX]])
 
-    tmp <- bigstatsr::big_apply(
+    tmp <- big_apply(
       X = meta.data[[i]][[HH]],
       a.FUN = function(X, ind, sum_hh, xx) {
         sum_hh[, ind] <- sum_hh[, ind] + X[, ind] - xx[, ind]
@@ -162,13 +162,13 @@
   n_studies <- length(meta.data)
   idx <- c(1L:n_studies)[-meta_obj]
 
-  hbt <- bigstatsr::big_transpose(meta.data[[idx[1L]]]$HBX)
+  hbt <- big_transpose(meta.data[[idx[1L]]]$HBX)
 
-  sum_HH <- bigstatsr::FBM(nrow = nrow(meta.data[[idx[1L]]]$HAHB),
-                           ncol = ncol(meta.data[[idx[1L]]]$HAHB),
-                           type = "double", init = 0.0)
+  sum_HH <- FBM(nrow = nrow(meta.data[[idx[1L]]]$HAHB),
+                ncol = ncol(meta.data[[idx[1L]]]$HAHB),
+                type = "double", init = 0.0)
 
-  tmp <- bigstatsr::big_apply(
+  tmp <- big_apply(
     X = meta.data[[idx[1L]]]$HAHB,
     a.FUN = function(X, ind, hax, hbt, sum_HH) {
       sum_HH[, ind] <- X[, ind] - hax %*% hbt[, ind]
@@ -183,8 +183,8 @@
   meta.data[[idx[1L]]]$HAHB <- NULL
 
   for (i in idx[-1L]) {
-    hbt <- bigstatsr::big_transpose(meta.data[[i]]$HBX)
-    tmp <- bigstatsr::big_apply(
+    hbt <- big_transpose(meta.data[[i]]$HBX)
+    tmp <- big_apply(
       X = meta.data[[i]]$HAHB,
       a.FUN = function(X, ind, sum_hh, hax, hbt) {
         sum_hh[, ind] <- sum_hh[, ind] + X[, ind] - hax %*% hbt[, ind]
@@ -205,66 +205,131 @@
 
 #' Convert matrix-like object to FBM if needed
 #'
-#' This helper converts an input Matrix object to a \code{bigstatsr::FBM} object
-#' if it is not already one. It is primarily used to standardize inputs when at
-#' least one study uses file-backed matrices, ensuring compatibility with FBM-based
-#' computation.
+#' @description Converts an in-memory matrix to a file-backed matrix
+#' (FBM) using blockwise column extraction to avoid allocating the
+#' entire dense matrix in memory. Existing FBMs are returned unchanged.
+#' This helper standardizes matrix representations when at least one
+#' participating study uses FBMs.
 #'
+#' @param x A matrix-like object of class \code{matrix},
+#'   \code{Matrix}, or \code{FBM}.
+#' @param block.size A positive integer specifying the number of
+#'   columns processed per block. Defaults to 100.
+#'
+#' @return An object of class \code{FBM} with the same dimensions
+#'   and numerical values as the input.
+#'
+#' @import bigstatsr
 #' @noRd
-#' @param x A matrix-like object. Must be either a base \code{matrix},
-#'   a \code{Matrix} object, or an \code{FBM}.
-#'
-#' @return An object of class \code{FBM}.
-#' @importFrom bigstatsr FBM
-#'
 #' @keywords internal
-.as_FBM_if_needed <- function(x) {
+.as_FBM_if_needed <- function(x, block.size = 100L) {
+
   if (inherits(x, "FBM")) return(x)
 
   if (!(inherits(x, "Matrix") || is.matrix(x))) {
-    stop("Input must be a matrix, Matrix, or FBM.", call. = FALSE)
+    stop("Input must be a matrix, Matrix, or FBM.",
+         call. = FALSE)
   }
 
-  fbm <- FBM(nrow(x), ncol(x))
-  fbm[] <- as.matrix(x)
+  fbm <- FBM(
+    nrow = nrow(x),
+    ncol = ncol(x),
+    type = "double"
+  )
+
+  for (j0 in seq.int(1L, ncol(x), by = block.size)) {
+
+    j1 <- min(j0 + block.size - 1L, ncol(x))
+    ind <- j0:j1
+
+    fbm[, ind] <- as.matrix(x[, ind, drop = FALSE])
+  }
 
   fbm
+}
+
+#' Convert study-specific matrix components to FBMs
+#'
+#' @param study.data A list of study-specific summary statistics.
+#'
+#' @return A list of summary statistics with all matrix
+#' components represented as FBMs.
+#'
+#' @noRd
+#' @keywords internal
+.convertStudyToFBM <- function(study.data) {
+
+  matrix_fields <- c("HAHA", "HAHB", "HBHB", "HAX", "HBX")
+  cross_fields <- c("HAHA", "HAHB", "HBHA", "HBHB")
+
+  types <- intersect(c("DEL", "DUP"), names(study.data))
+
+  for (type in types) {
+
+    for (field in matrix_fields) {
+
+      study.data[[type]][[field]] <-
+        .as_FBM_if_needed(study.data[[type]][[field]])
+    }
+  }
+
+  if (!is.null(study.data$DUPDEL)) {
+
+    for (field in cross_fields) {
+
+      study.data$DUPDEL[[field]] <-
+        .as_FBM_if_needed(study.data$DUPDEL[[field]])
+    }
+  }
+
+  study.data
+}
+
+#' Detect file-backed matrices in study-specific summary statistics
+#'
+#' @description Checks whether any matrix component in the
+#' study-specific summary statistics is represented as an FBM.
+#'
+#' @param study.data A list of study-specific summary statistics.
+#'
+#' @return A logical value indicating whether the study
+#' contains at least one FBM.
+#'
+#' @noRd
+#' @keywords internal
+.hasFBM <- function(study.data) {
+
+  types <- intersect(
+    c("DEL", "DUP", "DUPDEL"),
+    names(study.data)
+  )
+
+  any(vapply(types, function(type) {
+
+    any(vapply(
+      study.data[[type]],
+      function(x) inherits(x, "FBM"),
+      logical(1)
+    ))
+
+  }, logical(1)))
 }
 
 #' Switch for small HAHA/HAX Matrix or big memory HAHA/HAX FBM
 #'
 #' @param meta.data A list of aligned summary statistics from different studies.
+#' @param use.big.memory A logical value indicating whether to use file-backed
+#' matrix computations.
 #'
 #' @return A list with a meta object named \code{meta} that stores summed HAHA.
 #'
 #' @keywords internal
 #' @noRd
-.sumHAHA <- function(meta.data) {
+.sumHAHA <- function(meta.data, use.big.memory) {
 
-  meta_obj <- which(names(meta.data) == "meta")
-  idx <- seq_along(meta.data)
-
-  if (length(meta_obj) != 0) {
-    idx <- idx[-meta_obj]
-  }
-
-  is_fbm <- vapply(
-    idx,
-    function(i) inherits(meta.data[[i]]$HAHA, "FBM"),
-    logical(1)
-  )
-
-  if (any(is_fbm)) {
-
-    for (i in idx) {
-      meta.data[[i]]$HAHA <- .as_FBM_if_needed(meta.data[[i]]$HAHA)
-      meta.data[[i]]$HAX <- .as_FBM_if_needed(meta.data[[i]]$HAX)
-    }
-
+  if (use.big.memory) {
     .sumHxHx.FBM(meta.data, "A")
-
   } else {
-
     .sumHxHx.Matrix(meta.data, "A")
   }
 }
@@ -273,38 +338,18 @@
 #' Switch for small HAHB/HAX/HBX Matrix or big memory HAHB/HAX/HBX FBM
 #'
 #' @param meta.data A list of aligned summary statistics from different studies.
+#' @param use.big.memory A logical value indicating whether to use file-backed
+#' matrix computations.
 #'
 #' @return A list with a meta object named \code{meta} that stores summed HAHB.
 #'
 #' @keywords internal
 #' @noRd
-.sumHAHB <- function(meta.data) {
+.sumHAHB <- function(meta.data, use.big.memory) {
 
-  meta_obj <- which(names(meta.data) == "meta")
-  idx <- seq_along(meta.data)
-
-  if (length(meta_obj) != 0) {
-    idx <- idx[-meta_obj]
-  }
-
-  is_fbm <- vapply(
-    idx,
-    function(i) inherits(meta.data[[i]]$HAHB, "FBM"),
-    logical(1)
-  )
-
-  if (any(is_fbm)) {
-
-    for (i in idx) {
-      meta.data[[i]]$HAHB <- .as_FBM_if_needed(meta.data[[i]]$HAHB)
-      meta.data[[i]]$HAX <- .as_FBM_if_needed(meta.data[[i]]$HAX)
-      meta.data[[i]]$HBX <- .as_FBM_if_needed(meta.data[[i]]$HBX)
-    }
-
+  if (use.big.memory) {
     .sumHxHy.FBM(meta.data)
-
   } else {
-
     .sumHxHy.Matrix(meta.data)
   }
 }
@@ -312,37 +357,18 @@
 #' Switch for small HBHB/HBX Matrix or big memory HBHB/HBX FBM
 #'
 #' @param meta.data A list of aligned summary statistics from different studies.
+#' @param use.big.memory A logical value indicating whether to use file-backed
+#' matrix computations.
 #'
 #' @return A list with a meta object named \code{meta} that stores summed HBHB.
 #'
 #' @keywords internal
 #' @noRd
-.sumHBHB <- function(meta.data) {
+.sumHBHB <- function(meta.data, use.big.memory) {
 
-  meta_obj <- which(names(meta.data) == "meta")
-  idx <- seq_along(meta.data)
-
-  if (length(meta_obj) != 0) {
-    idx <- idx[-meta_obj]
-  }
-
-  is_fbm <- vapply(
-    idx,
-    function(i) inherits(meta.data[[i]]$HBHB, "FBM"),
-    logical(1)
-  )
-
-  if (any(is_fbm)) {
-
-    for (i in idx) {
-      meta.data[[i]]$HBHB <- .as_FBM_if_needed(meta.data[[i]]$HBHB)
-      meta.data[[i]]$HBX <- .as_FBM_if_needed(meta.data[[i]]$HBX)
-    }
-
+  if (use.big.memory) {
     .sumHxHx.FBM(meta.data, "B")
-
   } else {
-
     .sumHxHx.Matrix(meta.data, "B")
   }
 }
@@ -357,4 +383,174 @@
   meta.data[idx] <- NULL
   meta.data
 }
+
+#' Sum aligned cross-event covariance matrices across studies
+#'
+#' @description Computes study-specific covariate-adjusted
+#' cross-event covariance matrices and sums them across
+#' studies containing both deletions and duplications.
+#'
+#' @param meta.data A list of aligned study-specific summary
+#' statistics.
+#' @param x.name A character specifying A or B for duplications.
+#' @param y.name A character specifying A or B for deletions.
+#'
+#' @return A covariate-adjusted cross-event covariance matrix
+#' summed across studies, or NULL if no study contains both
+#' event types.
+#'
+#' @import Matrix
+#'
+#' @noRd
+#' @keywords internal
+.sumCrossHH.Matrix <- function(meta.data, x.name, y.name) {
+
+  HH <- paste0("H", x.name, "H", y.name)
+  HX <- paste0("H", x.name, "X")
+  HY <- paste0("H", y.name, "X")
+
+  idx <- which(vapply(
+    meta.data,
+    function(study) !is.null(study$DUPDEL),
+    logical(1)
+  ))
+
+  if (length(idx) == 0L) {
+    return(NULL)
+  }
+
+  sum_HH <- NULL
+
+  for (i in idx) {
+
+    study <- meta.data[[i]]
+
+    adjusted_HH <- study$DUPDEL[[HH]] -
+      Matrix::tcrossprod(
+        study$DUP[[HX]],
+        study$DEL[[HY]]
+      )
+
+    if (is.null(sum_HH)) {
+      sum_HH <- adjusted_HH
+    } else {
+      sum_HH <- sum_HH + adjusted_HH
+    }
+  }
+
+  sum_HH
+}
+
+
+#' Sum aligned cross-event covariance FBMs across studies
+#'
+#' @description Computes study-specific covariate-adjusted
+#' cross-event covariance matrices and sums them across
+#' studies containing both deletions and duplications
+#' using file-backed matrix computations.
+#'
+#' @param meta.data A list of aligned study-specific summary statistics.
+#' @param x.name A character specifying A or B for duplications.
+#' @param y.name A character specifying A or B for deletions.
+#' @param block.size Number of columns processed per block.
+#'
+#' @return An FBM containing the summed covariate-adjusted
+#' cross-event covariance matrix, or NULL if no study
+#' contains both event types.
+#' @import bigstatsr
+#'
+#' @noRd
+#' @keywords internal
+.sumCrossHH.FBM <- function(meta.data, x.name, y.name,
+                            block.size = 100L) {
+
+  HH <- paste0("H", x.name, "H", y.name)
+  HX <- paste0("H", x.name, "X")
+  HY <- paste0("H", y.name, "X")
+
+  idx <- which(vapply(
+    meta.data,
+    function(study) !is.null(study$DUPDEL),
+    logical(1)
+  ))
+
+  if (length(idx) == 0L) {
+    return(NULL)
+  }
+
+  sum_HH <- FBM(
+    nrow = nrow(meta.data[[idx[1L]]]$DUPDEL[[HH]]),
+    ncol = ncol(meta.data[[idx[1L]]]$DUPDEL[[HH]]),
+    type = "double",
+    init = 0.0
+  )
+
+  for (i in idx) {
+
+    study <- meta.data[[i]]
+
+    hh <- study$DUPDEL[[HH]]
+    hx <- study$DUP[[HX]]
+    hy <- study$DEL[[HY]]
+
+    for (j0 in seq.int(1L, ncol(hh), by = block.size)) {
+
+      j1 <- min(j0 + block.size - 1L, ncol(hh))
+      ind <- j0:j1
+
+      sum_HH[, ind] <-
+        sum_HH[, ind, drop = FALSE] +
+        hh[, ind, drop = FALSE] -
+        hx %*% t(hy[ind, , drop = FALSE])
+    }
+  }
+
+  sum_HH
+}
+
+#' Sum aligned cross-event covariance components across studies
+#'
+#' @description Aggregates the four covariate-adjusted cross-event
+#' covariance components using either in-memory or file-backed
+#' matrix computations.
+#'
+#' @param meta.data A list of aligned study-specific summary statistics.
+#' @param use.big.memory A logical value indicating whether
+#'   to use file-backed matrix computations.
+#'
+#' @return A list containing the four aggregated cross-event
+#' covariance components, or NULL if no study contains both
+#' deletions and duplications.
+#'
+#' @noRd
+#' @keywords internal
+.sumCrossHH <- function(meta.data, use.big.memory) {
+
+  has_cross <- any(vapply(
+    meta.data,
+    function(study) !is.null(study$DUPDEL),
+    logical(1)
+  ))
+
+  if (!has_cross) {
+    return(NULL)
+  }
+
+  sum_fun <- if (use.big.memory) {
+    .sumCrossHH.FBM
+  } else {
+    .sumCrossHH.Matrix
+  }
+
+  list(
+    HAHA = sum_fun(meta.data, "A", "A"),
+    HAHB = sum_fun(meta.data, "A", "B"),
+    HBHA = sum_fun(meta.data, "B", "A"),
+    HBHB = sum_fun(meta.data, "B", "B")
+  )
+}
+
+
+
+
 

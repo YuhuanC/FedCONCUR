@@ -1,714 +1,1531 @@
+make_meta_studies <- function() {
+
+  withr::with_seed(12345, {
+
+    make_study <- function(grid, n, p) {
+
+      L <- length(grid) - 1L
+
+      # Event-specific design matrices
+      H <- list(
+        DEL_A = matrix(rbinom(n * L, 1, 0.3), n, L),
+        DUP_A = matrix(rbinom(n * L, 1, 0.3), n, L)
+      )
+
+      # B indicators are nested within A indicators
+      H$DEL_B <- H$DEL_A *
+        matrix(rbinom(n * L, 1, 0.5), n, L)
+
+      H$DUP_B <- H$DUP_A *
+        matrix(rbinom(n * L, 1, 0.5), n, L)
+
+      # Study-specific covariates
+      X <- cbind(
+        1,
+        matrix(rnorm(n * (p - 1L)), n, p - 1L)
+      )
+
+      # Positive inverse dispersion weights
+      omega <- runif(n, 0.5, 1.5)
+
+      # Covariate-adjusted residuals
+      XWX <- crossprod(X, omega * X)
+
+      e <- eigen(XWX, symmetric = TRUE)
+
+      xtx_inv_sqrt <- e$vectors %*%
+        diag(1 / sqrt(e$values), nrow = p) %*%
+        t(e$vectors)
+
+      residuals <- rnorm(n)
+
+      residuals <- residuals -
+        X %*% solve(
+          XWX,
+          crossprod(X, omega * residuals)
+        )
+
+      residuals <- drop(residuals)
+
+      to_sparse <- function(x) {
+        Matrix::Matrix(x, sparse = TRUE)
+      }
+
+      make_event <- function(A, B) {
+
+        list(
+          grid = grid,
+
+          SSA = drop(crossprod(A, omega * residuals)),
+
+          SSB = drop(crossprod(B, omega * residuals)),
+
+          HAHA = to_sparse(
+            crossprod(A, omega * A)
+          ),
+
+          HAHB = to_sparse(
+            crossprod(A, omega * B)
+          ),
+
+          HBHB = to_sparse(
+            crossprod(B, omega * B)
+          ),
+
+          HAX = to_sparse(
+            crossprod(A, omega * X) %*%
+              xtx_inv_sqrt
+          ),
+
+          HBX = to_sparse(
+            crossprod(B, omega * X) %*%
+              xtx_inv_sqrt
+          )
+        )
+      }
+
+      stats <- list(
+
+        DUP = make_event(H$DUP_A, H$DUP_B),
+
+        DEL = make_event(H$DEL_A, H$DEL_B),
+
+        DUPDEL = list(
+
+          HAHA = to_sparse(
+            crossprod(H$DUP_A, omega * H$DEL_A)
+          ),
+
+          HAHB = to_sparse(
+            crossprod(H$DUP_A, omega * H$DEL_B)
+          ),
+
+          HBHA = to_sparse(
+            crossprod(H$DUP_B, omega * H$DEL_A)
+          ),
+
+          HBHB = to_sparse(
+            crossprod(H$DUP_B, omega * H$DEL_B)
+          )
+        )
+      )
+
+      list(
+        stats = stats,
+        grid = grid,
+        H = H,
+        X = X,
+        omega = omega,
+        residuals = residuals
+      )
+    }
+
+    list(
+      make_study(
+        grid = c(100, 150, 300, 400),
+        n = 60L,
+        p = 2L
+      ),
+
+      make_study(
+        grid = c(120, 200, 250, 450),
+        n = 80L,
+        p = 3L
+      )
+    )
+  })
+}
+
+reference_meta_result <- function(studies, event_sets) {
+
+  # Global fragment definitions
+  meta_grid <- sort(unique(unlist(
+    lapply(studies, `[[`, "grid")
+  )))
+
+  L <- length(meta_grid) - 1L
+
+  event_types <- c("DEL", "DUP")
+
+  event_types <- event_types[
+    event_types %in% unlist(event_sets)
+  ]
+
+  # Ordering:
+  # DEL_A, DUP_A, DEL_B, DUP_B
+  # or A, B for a single event type
+  block_names <- c(
+    paste0(event_types, "_A"),
+    paste0(event_types, "_B")
+  )
+
+  N <- L * length(block_names)
+
+  score <- numeric(N)
+
+  V <- matrix(0, N, N)
+
+  for (k in seq_along(studies)) {
+
+    study <- studies[[k]]
+
+    # Explicitly align the original design matrix
+    # to the global fragments.
+    align_design <- function(H) {
+
+      out <- matrix(
+        0,
+        nrow = nrow(H),
+        ncol = L
+      )
+
+      for (j in seq_len(L)) {
+
+        left <- meta_grid[j]
+        right <- meta_grid[j + 1L]
+
+        idx <- which(
+          study$grid[-length(study$grid)] <= left &
+            study$grid[-1L] >= right
+        )
+
+        if (length(idx) == 1L) {
+          out[, j] <- H[, idx]
+        }
+      }
+
+      out
+    }
+
+    G <- do.call(cbind, lapply(
+      block_names,
+      function(nm) {
+
+        event <- sub("_[AB]$", "", nm)
+
+        if (event %in% event_sets[[k]]) {
+
+          align_design(study$H[[nm]])
+
+        } else {
+
+          matrix(
+            0,
+            nrow = nrow(study$X),
+            ncol = L
+          )
+        }
+      }
+    ))
+
+    X <- study$X
+    omega <- study$omega
+
+    score <- score + drop(
+      crossprod(G, omega * study$residuals)
+    )
+
+    GG <- crossprod(G, omega * G)
+
+    GX <- crossprod(G, omega * X)
+
+    XX <- crossprod(X, omega * X)
+
+    V <- V + GG -
+      GX %*% solve(XX, t(GX))
+  }
+
+  # Fragment-length weighting
+  w <- rep(
+    sqrt(diff(meta_grid)),
+    times = length(block_names)
+  )
+
+  TS <- sum((w * score)^2)
+
+  Phi <- V * tcrossprod(w)
+
+  lambda <- eigen(
+    Phi,
+    symmetric = TRUE,
+    only.values = TRUE
+  )$values
+
+  lambda <- lambda[abs(lambda) >= 1e-8]
+
+  pvalues <- c(
+
+    davies = CompQuadForm::davies(
+      TS, lambda = lambda
+    )$Qq,
+
+    liu = CompQuadForm::liu(
+      TS, lambda = lambda
+    )
+  )
+
+  list(
+    TS = TS,
+    Phi = Phi,
+    lambda = lambda,
+    pvalues = pvalues
+  )
+}
+
 test_that(".computeTSMeta works", {
-  library(Matrix)
 
-  study1 <- list(
-    DUP = list(
-      grid = c(150,200,300),
-      SSA = c(1,0),
-      SSB = c(1,0),
-      HAHA = Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-      HAHB = Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-      HBHB = Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-      HAX = Matrix(c(1,0,0,1),nrow = 2,ncol = 2),
-      HBX = Matrix(c(1,0,0,0),nrow = 2,ncol = 2)),
-    DEL = list(
-      grid = c(150,200,300),
-      SSA = c(0,2),
-      SSB = c(0,0),
-      HAHA = Matrix(c(0,0,0,2),nrow = 2,ncol = 2),
-      HAHB = Matrix(rep(0,4),nrow = 2,ncol = 2),
-      HBHB = Matrix(rep(0,4),nrow = 2,ncol = 2),
-      HAX = Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-      HBX = Matrix(c(0,0,0,0),nrow = 2,ncol = 2))
+  grid <- c(100, 150, 250, 400)
+
+  meta.data <- list(
+
+    list(
+      grid = grid,
+      SSA = c(1, 2, 3),
+      SSB = c(0, 1, 2),
+      HAHA = Matrix::Diagonal(3L)
+    ),
+
+    list(
+      grid = grid,
+      SSA = c(2, -1, 1),
+      SSB = c(1, 2, -1),
+      HAHA = Matrix::Diagonal(3L)
+    ),
+
+    meta = list()
   )
 
-  study2 <- list(
-    DUP = list(grid = c(100,250,350),
-               SSA = c(2,1),
-               SSB = c(0,0),
-               HAHA = Matrix(c(0,1,0,1),nrow = 2,ncol = 2),
-               HAHB = Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-               HBHB = Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-               HAX = Matrix(c(0,1,0,1),nrow = 2,ncol = 2),
-               HBX = Matrix(c(0,0,0,1),nrow = 2,ncol = 2)),
-    DEL = list(grid = c(100,250,350),
-               SSA = c(0,1),
-               SSB = c(0,1),
-               HAHA = Matrix(c(2,0,0,0),nrow = 2,ncol = 2),
-               HAHB = Matrix(rep(0,4),nrow = 2,ncol = 2),
-               HBHB = Matrix(rep(0,4),nrow = 2,ncol = 2),
-               HAX = Matrix(c(2,0,0,0),nrow = 2,ncol = 2),
-               HBX = Matrix(c(0,0,0,0),nrow = 2,ncol = 2))
+  sum_SSA <- c(3, 1, 4)
+  sum_SSB <- c(1, 3, 1)
+
+  expected_TS <- sum(
+    diff(grid) * (sum_SSA^2 + sum_SSB^2)
   )
 
-  grid.meta <- c(100,150,200,250,300,350)
+  actual <- .computeTSMeta(
+    meta.data, grid
+  )
 
-  study_SS <- list("DUP" = list(), "DEL" = list())
+  expect_equal(
+    actual$meta$TS,
+    expected_TS
+  )
 
-  study_SS$DUP <- rlist::list.append(study_SS$DUP, study1$DUP, study2$DUP)
-  study_SS$DEL <- rlist::list.append(study_SS$DEL, study1$DEL, study2$DEL)
+  for (i in 1:2) {
 
-  meta.data1_DUP <- lapply(study_SS$DUP, .alignStudyToMeta, meta.grid = grid.meta)
-  meta.data1_DEL <- lapply(study_SS$DEL, .alignStudyToMeta, meta.grid = grid.meta)
-  meta.data1 <- list(meta = list(), "DUP" = meta.data1_DUP, "DEL" = meta.data1_DEL)
+    expect_null(actual[[i]]$SSA)
+    expect_null(actual[[i]]$SSB)
 
-  meta.data2 <- meta.data1
+    expect_identical(
+      actual[[i]]$grid,
+      meta.data[[i]]$grid
+    )
 
-  sum_SSA_DUP <- meta.data2$DUP[[1L]]$SSA + meta.data2$DUP[[2L]]$SSA
-  sum_SSA_DEL <- meta.data2$DEL[[1L]]$SSA + meta.data2$DEL[[2L]]$SSA
-  sum_SSB_DUP <- meta.data2$DUP[[1L]]$SSB + meta.data2$DUP[[2L]]$SSB
-  sum_SSB_DEL <- meta.data2$DEL[[1L]]$SSB + meta.data2$DEL[[2L]]$SSB
+    expect_identical(
+      actual[[i]]$HAHA,
+      meta.data[[i]]$HAHA
+    )
+  }
 
-  meta.data2$DUP[[1L]]$SSA <- NULL
-  meta.data2$DUP[[1L]]$SSB <- NULL
-  meta.data2$DUP[[2L]]$SSA <- NULL
-  meta.data2$DUP[[2L]]$SSB <- NULL
-  meta.data2$DEL[[1L]]$SSA <- NULL
-  meta.data2$DEL[[1L]]$SSB <- NULL
-  meta.data2$DEL[[2L]]$SSA <- NULL
-  meta.data2$DEL[[2L]]$SSB <- NULL
-
-  meta.data2$DUP$meta$TS <- .computeTS(sum_SSA_DUP, grid.meta) + .computeTS(sum_SSB_DUP, grid.meta)
-  meta.data2$DEL$meta$TS <- .computeTS(sum_SSA_DEL, grid.meta)+ .computeTS(sum_SSB_DEL, grid.meta)
-
-  expect_equal(.computeTSMeta(meta.data1$DUP, grid.meta), meta.data2$DUP)
-
-  meta.data2$meta$TS <- .computeTS(sum_SSA_DEL, grid.meta) +
-    .computeTS(sum_SSB_DEL, grid.meta)
-
-
-  expect_equal(.computeTSMeta(meta.data1$DEL, grid.meta), meta.data2$DEL)
-
+  # Original study scores are preserved.
+  expect_equal(meta.data[[1L]]$SSA, c(1, 2, 3))
+  expect_equal(meta.data[[2L]]$SSA, c(2, -1, 1))
 })
 
-test_that(".eigen.Matrix works",{
-  library(Matrix)
-  library(rlang)
-  library(RSpectra)
+test_that(".computeTSMeta handles one contributing study", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 25 by 25
-    Phi <- rsparsematrix(nrow = 25, ncol = 25, density = 0.1)
+  grid <- c(100, 150, 250)
 
-    # Make it symmetric
-    Phi_sym <- forceSymmetric(Phi)
+  meta.data <- list(
 
-    # Ensure it's in a sparse symmetric class
-    Phi_sym <- as(Phi_sym, "generalMatrix")
+    list(
+      grid = grid,
+      SSA = c(1, 2),
+      SSB = c(3, 4)
+    ),
+
+    meta = list(existing = 10)
+  )
+
+  expected_TS <- sum(
+    diff(grid) * (c(1, 2)^2 + c(3, 4)^2)
+  )
+
+  actual <- .computeTSMeta(
+    meta.data, grid
+  )
+
+  expect_equal(
+    actual$meta$TS,
+    expected_TS
+  )
+
+  expect_equal(actual$meta$existing, 10)
+
+  expect_null(actual[[1L]]$SSA)
+  expect_null(actual[[1L]]$SSB)
+})
+
+test_that(".computeTSMeta sums scores before squaring", {
+
+  grid <- c(100, 200, 300)
+
+  meta.data <- list(
+
+    list(
+      SSA = c(1, 2),
+      SSB = c(3, 4)
+    ),
+
+    list(
+      SSA = c(-1, -2),
+      SSB = c(-3, -4)
+    ),
+
+    meta = list()
+  )
+
+  actual <- .computeTSMeta(
+    meta.data, grid
+  )
+
+  expect_equal(actual$meta$TS, 0)
+})
+
+test_that(".eigen.Matrix works with base method", {
+
+  expected <- c(10, 5, 2, 1, 0)
+
+  Phi <- Matrix::Diagonal(
+    x = expected
+  )
+
+  actual <- .eigen.Matrix(
+    Phi,
+    .force_method = "base"
+  )
+
+  expect_true(is.numeric(actual))
+
+  expect_equal(
+    sort(actual, decreasing = TRUE),
+    expected,
+    tolerance = 1e-10
+  )
+})
+
+test_that(".eigen.Matrix handles non-diagonal covariance matrices", {
+
+  withr::with_seed(12345, {
+
+    G <- matrix(rnorm(25L * 10L), 25L, 10L)
+
+    Phi <- Matrix::Matrix(
+      tcrossprod(G),
+      sparse = TRUE
+    )
   })
 
-  #  test1 <- RSpectra::eigs_sym(Phi_sym, 24, opts = list(retvec = FALSE))$values
+  expected <- eigen(
+    as.matrix(Phi),
+    symmetric = TRUE,
+    only.values = TRUE
+  )$values
 
-  expect.values <- eigen(Phi_sym, only.values = TRUE)$values
+  actual <- .eigen.Matrix(
+    Phi,
+    .force_method = "base"
+  )
 
-  expect_equal(.eigen.Matrix(Phi_sym, .force_method = "base"), expect.values)
+  expect_equal(
+    sort(actual, decreasing = TRUE),
+    sort(expected, decreasing = TRUE),
+    tolerance = 1e-10
+  )
 
+  expect_true(all(actual >= -1e-8))
+})
 
-  expect_warning(vals <- .eigen.Matrix(Phi_sym, .force_method = "rspectra"),
-                 "Phi is expected to be sparse, the input Phi is not sparse")
+test_that(".eigen.Matrix works with RSpectra method", {
 
-  expect_true(is.numeric(vals))
+  skip_if_not_installed("RSpectra")
 
-  expect_equal(vals, expect.values)
+  n <- 1200L
+
+  expected <- seq(10, 1, length.out = 20L)
+
+  Phi <- Matrix::sparseMatrix(
+    i = seq_len(20L),
+    j = seq_len(20L),
+    x = expected,
+    dims = c(n, n)
+  )
+
+  actual <- .eigen.Matrix(
+    Phi,
+    .force_method = "rspectra"
+  )
+
+  actual <- actual[abs(actual) >= 1e-8]
+
+  expect_equal(
+    sort(actual, decreasing = TRUE),
+    expected,
+    tolerance = 1e-6
+  )
+})
+
+test_that(".eigen.Matrix rejects unknown methods", {
+
+  Phi <- Matrix::Diagonal(3L)
+
+  expect_error(
+    .eigen.Matrix(
+      Phi,
+      .force_method = "invalid"
+    ),
+    "Unknown method"
+  )
 })
 
 test_that(".eigen.FBM works", {
-  library(Matrix)
-  library(bigstatsr)
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 25 by 25
-    Phi <- rsparsematrix(nrow = 25, ncol = 25, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    # Make it symmetric
-    Phi_sym <- forceSymmetric(Phi)
+  withr::with_seed(12345, {
+
+    G <- matrix(rnorm(25L * 10L), 25L, 10L)
+
+    Phi <- tcrossprod(G)
   })
 
-  Phi1 <- as.matrix(Phi_sym)
-  Phi2 <- as_FBM(Phi1)
+  expected <- eigen(
+    Phi,
+    symmetric = TRUE,
+    only.values = TRUE
+  )$values
 
-  vals <- sort(.eigen.Matrix(Phi_sym), decreasing = TRUE)
-  expect_equal(sort(.eigen.FBM(Phi2), decreasing = TRUE), vals, tolerance = 1e-6)
+  Phi_fbm <- bigstatsr::as_FBM(Phi)
 
+  actual <- .eigen.FBM(Phi_fbm)
+
+  expect_true(is.numeric(actual))
+
+  expect_equal(
+    length(actual),
+    nrow(Phi)
+  )
+
+  expect_equal(
+    sort(actual, decreasing = TRUE),
+    sort(expected, decreasing = TRUE),
+    tolerance = 1e-6
+  )
+
+  expect_true(all(actual >= -1e-8))
+})
+
+test_that("eigenvalue decomposition handles one-dimensional matrices", {
+
+  skip_if_not_installed("bigstatsr")
+
+  Phi <- Matrix::Matrix(
+    5, nrow = 1L, ncol = 1L
+  )
+
+  expect_equal(
+    .eigen.Matrix(Phi),
+    5
+  )
+
+  Phi_fbm <- bigstatsr::as_FBM(
+    matrix(5, 1L, 1L)
+  )
+
+  expect_equal(
+    .eigen.FBM(Phi_fbm),
+    5,
+    tolerance = 1e-8
+  )
+})
+
+test_that(".eigen selects the appropriate backend", {
+
+  skip_if_not_installed("bigstatsr")
+
+  Phi <- Matrix::Diagonal(
+    x = c(5, 3, 1)
+  )
+
+  expected <- c(5, 3, 1)
+
+  expect_equal(
+    sort(.eigen(Phi), decreasing = TRUE),
+    expected
+  )
+
+  Phi_fbm <- bigstatsr::as_FBM(
+    as.matrix(Phi)
+  )
+
+  expect_equal(
+    sort(.eigen(Phi_fbm), decreasing = TRUE),
+    expected,
+    tolerance = 1e-6
+  )
 })
 
 test_that(".getPValues works", {
 
-  withr::with_seed(12345,{
-    # 10 eigenvalues between -2 and 2
-    eigvals <- runif(10, min = -2, max = 2)
-    q <- runif(1, min = 10, max = 20)
-  })
-  exp.val <- c("davies" = CompQuadForm::davies(q, lambda = eigvals)$Qq,
-               "liu" = CompQuadForm::liu(q, lambda = eigvals))
+  lambda <- c(10, 5, 3, 2, 1)
 
-  expect_equal(.getPValues(q, eigvals), exp.val)
+  q <- 30
 
-  expect_error(.getPValues(NULL, eigvals), "`q` must be a numeric vector")
+  expected <- c(
 
-  expect_error(.getPValues(q, NULL), "`lambda` must be a numeric vector")
+    davies = CompQuadForm::davies(
+      q, lambda = lambda
+    )$Qq,
+
+    liu = CompQuadForm::liu(
+      q, lambda = lambda
+    )
+  )
+
+  actual <- .getPValues(
+    q,
+    lambda,
+    method = "meta"
+  )
+
+  expect_named(
+    actual,
+    c("davies", "liu")
+  )
+
+  expect_equal(
+    actual,
+    expected,
+    tolerance = 1e-10
+  )
+
+  expect_true(all(is.finite(actual)))
+
+  expect_true(all(actual >= 0 & actual <= 1))
 })
 
-test_that("Meta works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".getPValues agrees with a chi-square distribution", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    grid <- cumsum(c(sample(101:200, 1),
-                     sample(50:100, size = 10, replace = TRUE)))
+  lambda <- rep(1, 5L)
 
-    study1 <- list(
-      DUP = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA1 + t(HA1)) / 2,
-                 HAHB = (HAB1 + t(HAB1)) / 2,
-                 HBHB = (HB1 +t(HB1)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))),
-      DEL = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA1 + t(HA1)) / 2,
-                 HAHB = (HAB1 + t(HAB1)) / 2,
-                 HBHB = (HB1 +t(HB1)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)))
-    )
+  q <- 10
 
-    HA2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    grid <- cumsum(c(sample(101:200, 1),
-                     sample(50:100, size = 10, replace = TRUE)))
-    study2 <- list(
-      DUP = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA2 + t(HA2)) / 2,
-                 HAHB = (HAB2 + t(HAB2)) / 2,
-                 HBHB = (HB2 +t(HB2)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))
-      ),
-      DEL = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA2 + t(HA2)) / 2,
-                 HAHB = (HAB2 + t(HAB2)) / 2,
-                 HBHB = (HB2 +t(HB2)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))
-      ))
-  })
+  expected <- pchisq(
+    q,
+    df = 5L,
+    lower.tail = FALSE
+  )
 
-  meta_grid <- list(study1$DEL$grid,study2$DEL$grid) |> unlist() |> unique() |> sort()
+  actual <- .getPValues(
+    q,
+    lambda,
+    method = "meta"
+  )
 
-  study_SS <- list("DUP" = list(), "DEL" = list())
+  expect_equal(
+    unname(actual["davies"]),
+    expected,
+    tolerance = 1e-4
+  )
 
-  study_SS$DUP <- rlist::list.append(study_SS$DUP, study1$DUP, study2$DUP)
-  study_SS$DEL <- rlist::list.append(study_SS$DEL, study1$DEL, study2$DEL)
-
-  meta.data1_DUP <- lapply(study_SS$DUP, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1_DEL <- lapply(study_SS$DEL, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1 <- list(meta = list(), "DUP" = meta.data1_DUP, "DEL" = meta.data1_DEL)
-
-  meta.data1$DUP <- .computeTSMeta(meta.data1$DUP, meta_grid)
-  meta.data1$DUP <- .sumHAHA(meta.data1$DUP)
-  meta.data1$DUP <- .sumHAHB(meta.data1$DUP)
-  meta.data1$DUP <- .sumHBHB(meta.data1$DUP)
-  meta.data1$DUP <- .rmStudies(meta.data1$DUP)
-
-  meta.data1$DEL <- .computeTSMeta(meta.data1$DEL, meta_grid)
-  meta.data1$DEL <- .sumHAHA(meta.data1$DEL)
-  meta.data1$DEL <- .sumHAHB(meta.data1$DEL)
-  meta.data1$DEL <- .sumHBHB(meta.data1$DEL)
-  meta.data1$DEL <- .rmStudies(meta.data1$DEL)
-
-  meta.data1$TSmeta <- meta.data1$DEL$meta$TS + meta.data1$DUP$meta$TS
-
-  meta.data1$meta <- .combineDELDUP(meta.data1$DEL, meta.data1$DUP)
-
-  Phi <- .combineBlocks(meta.data1$meta$meta, meta_grid)
-
-  ee_meta <- .eigen.Matrix(Phi)
-
-  exp.res <- .getPValues(q = meta.data1$meta$meta$TS, lambda = ee_meta, method = "meta")
-
-  expect_equal(FedCONCUR(study1, study2), exp.res)
-  withr::defer({
-    rm(list = ls())
-    gc()
-  }, envir = environment())
-
+  expect_equal(
+    unname(actual["liu"]),
+    expected,
+    tolerance = 1e-8
+  )
 })
 
-test_that("FedCONCUR works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".getPValues removes near-zero eigenvalues", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    grid <- cumsum(c(sample(101:200, 1),
-                     sample(50:100, size = 10, replace = TRUE)))
+  q <- 20
 
-    study1 <- list(
-      DUP = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA1 + t(HA1)) / 2,
-                 HAHB = (HAB1 + t(HAB1)) / 2,
-                 HBHB = (HB1 +t(HB1)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))),
-      DEL = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA1 + t(HA1)) / 2,
-                 HAHB = (HAB1 + t(HAB1)) / 2,
-                 HBHB = (HB1 +t(HB1)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)))
+  lambda <- c(
+    5, 3, 1,
+    0, 1e-10, -1e-10
+  )
+
+  expected <- .getPValues(
+    q,
+    c(5, 3, 1),
+    method = "meta"
+  )
+
+  actual <- .getPValues(
+    q,
+    lambda,
+    method = "meta"
+  )
+
+  expect_equal(
+    actual,
+    expected,
+    tolerance = 1e-10
+  )
+})
+
+test_that(".getPValues validates its inputs", {
+
+  expect_error(
+    .getPValues(
+      NULL,
+      c(1, 2),
+      method = "meta"
+    ),
+    "`q` must be a numeric vector"
+  )
+
+  expect_error(
+    .getPValues(
+      10,
+      NULL,
+      method = "meta"
+    ),
+    "`lambda` must be a numeric vector"
+  )
+
+  expect_error(
+    .getPValues(
+      10,
+      c(0, 1e-10, -1e-10),
+      method = "meta"
+    ),
+    "all eigenvalues are 0"
+  )
+})
+
+make_meta_scenarios <- function() {
+
+  list(
+
+    both_events = list(
+      c("DEL", "DUP"),
+      c("DEL", "DUP")
+    ),
+
+    del_only = list(
+      "DEL",
+      "DEL"
+    ),
+
+    dup_only = list(
+      "DUP",
+      "DUP"
+    ),
+
+    missing_dup = list(
+      c("DEL", "DUP"),
+      "DEL"
+    ),
+
+    missing_del = list(
+      c("DEL", "DUP"),
+      "DUP"
+    ),
+
+    separate_events = list(
+      "DEL",
+      "DUP"
+    )
+  )
+}
+
+
+select_meta_events <- function(studies, event_sets) {
+
+  lapply(seq_along(studies), function(k) {
+
+    types <- event_sets[[k]]
+
+    if (all(c("DEL", "DUP") %in% types)) {
+      types <- c(types, "DUPDEL")
+    }
+
+    studies[[k]]$stats[types]
+  })
+}
+
+test_that("FedCONCUR Matrix results match independent reference", {
+
+  studies <- make_meta_studies()
+
+  scenarios <- make_meta_scenarios()
+
+  for (scenario in names(scenarios)) {
+
+    event_sets <- scenarios[[scenario]]
+
+    input <- select_meta_events(
+      studies, event_sets
     )
 
-    HA2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 10, ncol = 10, density = 0.1)
-    grid <- cumsum(c(sample(101:200, 1),
-                     sample(50:100, size = 10, replace = TRUE)))
-    study2 <- list(
-      DUP = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA2 + t(HA2)) / 2,
-                 HAHB = (HAB2 + t(HAB2)) / 2,
-                 HBHB = (HB2 +t(HB2)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))
-      ),
-      DEL = list(grid = grid,
-                 SSA = sample(1:10, 10, replace = TRUE),
-                 SSB = sample(1:10, 10, replace = TRUE),
-                 HAHA = (HA2 + t(HA2)) / 2,
-                 HAHB = (HAB2 + t(HAB2)) / 2,
-                 HBHB = (HB2 +t(HB2)) / 2,
-                 HAX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5)),
-                 HBX = sparseMatrix(i = sample(1:10, 5, replace = TRUE),
-                                    j = sample(1:5, 5, replace = TRUE),
-                                    x = rnorm(5), dims = c(10, 5))
-      ))
-  })
+    expected <- reference_meta_result(
+      studies, event_sets
+    )$pvalues
 
-  meta_grid <- list(study1$DEL$grid,study2$DEL$grid) |> unlist() |> unique() |> sort()
+    actual <- do.call(
+      FedCONCUR, input
+    )
 
-  study_SS <- list("DUP" = list(), "DEL" = list())
+    expect_named(
+      actual,
+      c("davies", "liu")
+    )
 
-  study_SS$DUP <- rlist::list.append(study_SS$DUP, study1$DUP, study2$DUP)
-  study_SS$DEL <- rlist::list.append(study_SS$DEL, study1$DEL, study2$DEL)
+    expect_true(all(is.finite(actual)))
 
-  meta.data1_DUP <- lapply(study_SS$DUP, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1_DEL <- lapply(study_SS$DEL, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1 <- list(meta = list(), "DUP" = meta.data1_DUP, "DEL" = meta.data1_DEL)
+    expect_true(
+      all(actual >= 0 & actual <= 1)
+    )
 
-  # test for FBM
-  study_SS2 <- study_SS
-  for (si in 1:2) {
-    for (sj in c("HAHA", "HAHB", "HBHB", "HAX", "HBX")) {
-      study_SS2$DEL[[si]][[sj]] <- as.matrix(study_SS2$DEL[[si]][[sj]])
-      study_SS2$DUP[[si]][[sj]] <- as.matrix(study_SS2$DUP[[si]][[sj]])
-      study_SS2$DEL[[si]][[sj]] <- as_FBM(study_SS2$DEL[[si]][[sj]])
-      study_SS2$DUP[[si]][[sj]] <- as_FBM(study_SS2$DUP[[si]][[sj]])
+    expect_equal(
+      actual,
+      expected,
+      tolerance = 1e-6,
+      info = scenario
+    )
+  }
+})
 
-      meta.data1$DEL[[si]][[sj]] <- as.matrix(meta.data1$DEL[[si]][[sj]])
-      meta.data1$DUP[[si]][[sj]] <- as.matrix(meta.data1$DUP[[si]][[sj]])
-      meta.data1$DEL[[si]][[sj]] <- as_FBM(meta.data1$DEL[[si]][[sj]])
-      meta.data1$DUP[[si]][[sj]] <- as_FBM(meta.data1$DUP[[si]][[sj]])
+test_that("FedCONCUR FBM results match independent reference", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_meta_studies()
+
+  scenarios <- make_meta_scenarios()
+
+  for (scenario in names(scenarios)) {
+
+    event_sets <- scenarios[[scenario]]
+
+    input <- select_meta_events(
+      studies, event_sets
+    )
+
+    input_fbm <- lapply(
+      input, .convertStudyToFBM
+    )
+
+    expected <- reference_meta_result(
+      studies, event_sets
+    )$pvalues
+
+    actual <- do.call(
+      FedCONCUR, input_fbm
+    )
+
+    expect_named(
+      actual,
+      c("davies", "liu")
+    )
+
+    expect_equal(
+      actual,
+      expected,
+      tolerance = 1e-6,
+      info = scenario
+    )
+  }
+})
+
+test_that("FedCONCUR handles mixed Matrix and FBM studies", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_meta_studies()
+
+  scenarios <- make_meta_scenarios()
+
+  for (scenario in names(scenarios)) {
+
+    event_sets <- scenarios[[scenario]]
+
+    input <- select_meta_events(
+      studies, event_sets
+    )
+
+    expected <- reference_meta_result(
+      studies, event_sets
+    )$pvalues
+
+    # Convert one study at a time.
+    for (k in seq_along(input)) {
+
+      mixed <- input
+
+      mixed[[k]] <- .convertStudyToFBM(
+        mixed[[k]]
+      )
+
+      actual <- do.call(
+        FedCONCUR, mixed
+      )
+
+      expect_equal(
+        actual,
+        expected,
+        tolerance = 1e-6,
+        info = paste(scenario, "FBM study", k)
+      )
+    }
+  }
+})
+
+test_that("FedCONCUR is invariant to study order", {
+
+  studies <- make_meta_studies()
+
+  scenarios <- make_meta_scenarios()
+
+  for (scenario in names(scenarios)) {
+
+    input <- select_meta_events(
+      studies,
+      scenarios[[scenario]]
+    )
+
+    expected <- do.call(
+      FedCONCUR, input
+    )
+
+    actual <- do.call(
+      FedCONCUR, rev(input)
+    )
+
+    expect_equal(
+      actual,
+      expected,
+      tolerance = 1e-6,
+      info = scenario
+    )
+  }
+})
+
+test_that("FedCONCUR preserves original FBM summary statistics", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_meta_studies()
+
+  input <- lapply(studies, `[[`, "stats")
+
+  input_fbm <- lapply(
+    input, .convertStudyToFBM
+  )
+
+  p1 <- do.call(
+    FedCONCUR, input_fbm
+  )
+
+  # All original FBMs should remain unchanged.
+  for (k in seq_along(input)) {
+
+    for (type in names(input[[k]])) {
+
+      for (nm in names(input[[k]][[type]])) {
+
+        obj <- input_fbm[[k]][[type]][[nm]]
+
+        if (inherits(obj, "FBM")) {
+
+          expect_true(file.exists(
+            obj$backingfile
+          ))
+
+          expect_equal(
+            obj[, , drop = FALSE],
+            as.matrix(input[[k]][[type]][[nm]]),
+            tolerance = 1e-10
+          )
+        }
+      }
     }
   }
 
-  meta.data1$DUP <- .computeTSMeta(meta.data1$DUP, meta_grid)
-  meta.data1$DUP <- .sumHAHA(meta.data1$DUP)
-  meta.data1$DUP <- .sumHAHB(meta.data1$DUP)
-  meta.data1$DUP <- .sumHBHB(meta.data1$DUP)
-  meta.data1$DUP <- .rmStudies(meta.data1$DUP)
+  # Repeated analyses should give identical results.
+  p2 <- do.call(
+    FedCONCUR, input_fbm
+  )
 
-  meta.data1$DEL <- .computeTSMeta(meta.data1$DEL, meta_grid)
-  meta.data1$DEL <- .sumHAHA(meta.data1$DEL)
-  meta.data1$DEL <- .sumHAHB(meta.data1$DEL)
-  meta.data1$DEL <- .sumHBHB(meta.data1$DEL)
-  meta.data1$DEL <- .rmStudies(meta.data1$DEL)
-
-  meta.data1$TSmeta <- meta.data1$DEL$meta$TS + meta.data1$DUP$meta$TS
-  meta.data1$meta <- .combineDELDUP(meta.data1$DEL, meta.data1$DUP)
-
-  Phi2 <- .combineBlocks(meta.data1$meta$meta, meta_grid)
-
-  ee_meta2 <- .eigen.FBM(Phi2)
-
-  exp.res2 <- .getPValues(q = meta.data1$meta$meta$TS, lambda = ee_meta2, method = "meta")
-
-  expect_equal(FedCONCUR(study1,study2), exp.res2)
-
-  expect_error(FedCONCUR(NULL))
+  expect_equal(
+    p1, p2,
+    tolerance = 1e-6
+  )
 })
 
+test_that("FedCONCUR validates study-specific summary statistics", {
 
-test_that("FedCONCUR handles missing CNV event types", {
+  studies <- make_meta_studies()
 
-  library(Matrix)
+  study1 <- studies[[1L]]$stats
+  study2 <- studies[[2L]]$stats
 
-  # Construct valid study-specific summary statistics
-  make_stats <- function(grid, scores) {
-    n <- length(grid) - 1L
+  error_msg <- "Each study must contain valid event-specific"
 
-    list(
-      grid = grid,
-      SSA = scores,
-      SSB = rep(0, n),
-      HAHA = Diagonal(n, x = rep(2, n)),
-      HAHB = Matrix(0, n, n, sparse = TRUE),
-      HBHB = Diagonal(n, x = rep(1, n)),
-      HAX = Matrix(0, n, 1, sparse = TRUE),
-      HBX = Matrix(0, n, 1, sparse = TRUE)
-    )
-  }
-
-  study1 <- list(
-    DEL = make_stats(c(100, 200, 300), c(1, 2)),
-    DUP = make_stats(c(100, 200, 300), c(2, 1))
-  )
-
-  study2 <- list(
-    DEL = make_stats(c(100, 200, 300), c(2, 1)),
-    DUP = make_stats(c(100, 200, 300), c(1, 3))
-  )
-
-  # Independently calculate the expected result for
-  # one event type using the existing helper functions
-  expected_single_event <- function(s1, s2) {
-
-    grid <- sort(unique(c(s1$grid, s2$grid)))
-
-    aligned <- lapply(
-      list(s1, s2),
-      .alignStudyToMeta,
-      meta.grid = grid
-    )
-
-    aligned$meta <- list()
-
-    aligned <- .computeTSMeta(aligned, grid)
-    aligned <- .sumHAHA(aligned)
-    aligned <- .sumHAHB(aligned)
-    aligned <- .sumHBHB(aligned)
-    aligned <- .rmStudies(aligned)
-
-    Phi <- .combineBlocks(aligned$meta, grid)
-
-    .getPValues(
-      q = aligned$meta$TS,
-      lambda = .eigen.Matrix(Phi),
-      method = "meta"
-    )
-  }
-
-  # Case 1: Both studies have DEL only
-  expected_del <- expected_single_event(
-    study1$DEL, study2$DEL
-  )
-
-  result_del <- FedCONCUR(
-    list(DEL = study1$DEL),
-    list(DEL = study2$DEL)
-  )
-
-  expect_equal(result_del, expected_del)
-
-  # Case 2: Both studies have DUP only
-  expected_dup <- expected_single_event(
-    study1$DUP, study2$DUP
-  )
-
-  result_dup <- FedCONCUR(
-    list(DUP = study1$DUP),
-    list(DUP = study2$DUP)
-  )
-
-  expect_equal(result_dup, expected_dup)
-
-  # Case 3: Study 1 has both types,
-  # Study 2 has DEL only
-  result_mixed <- FedCONCUR(
-    study1,
-    list(DEL = study2$DEL)
-  )
-
-  expect_named(result_mixed, c("davies", "liu"))
-  expect_true(all(is.finite(result_mixed)))
-  expect_true(all(result_mixed >= 0 & result_mixed <= 1))
-
-  # Study order should not change the result
-  expect_equal(
-    result_mixed,
-    FedCONCUR(list(DEL = study2$DEL), study1),
-    tolerance = 1e-8
-  )
-
-  # Case 4: Study 1 has DEL only,
-  # Study 2 has DUP only
-  result_separate <- FedCONCUR(
-    list(DEL = study1$DEL),
-    list(DUP = study2$DUP)
-  )
-
-  expect_named(result_separate, c("davies", "liu"))
-  expect_true(all(is.finite(result_separate)))
-  expect_true(all(result_separate >= 0 & result_separate <= 1))
-
-  # Case 5: No valid event type
   expect_error(
-    FedCONCUR(list(), list(DEL = study2$DEL)),
-    "DEL and/or DUP"
-  )
-
-  # Case 6: Only one study
-  expect_error(
-    FedCONCUR(list(DEL = study1$DEL)),
+    FedCONCUR(),
     "At least two studies"
   )
+
+  expect_error(
+    FedCONCUR(study1),
+    "At least two studies"
+  )
+
+  expect_error(
+    FedCONCUR(NULL, study2),
+    error_msg
+  )
+
+  expect_error(
+    FedCONCUR(list(), study2),
+    error_msg
+  )
+
+  # Missing required within-event component.
+  invalid <- study1
+  invalid$DEL$HAX <- NULL
+
+  expect_error(
+    FedCONCUR(invalid, study2),
+    error_msg
+  )
+
+  # Missing cross-event covariance.
+  invalid <- study1
+  invalid$DUPDEL <- NULL
+
+  expect_error(
+    FedCONCUR(invalid, study2),
+    error_msg
+  )
+
+  # Incomplete cross-event covariance.
+  invalid <- study1
+  invalid$DUPDEL$HBHA <- NULL
+
+  expect_error(
+    FedCONCUR(invalid, study2),
+    error_msg
+  )
+
+  # Inconsistent study-specific grids.
+  invalid <- study1
+
+  invalid$DEL$grid[2L] <-
+    invalid$DEL$grid[2L] + 1
+
+  expect_error(
+    FedCONCUR(invalid, study2),
+    "DEL and DUP must share the same study-specific grid"
+  )
 })
 
-test_that("load_chr_stats works with in-memory mode", {
-  tmp <- withr::local_tempdir()
-  chr_name <- "chr1"
-  chr_dir <- file.path(tmp, chr_name)
-  dir.create(chr_dir)
+save_meta_test_stats <- function(stats, save_dir,
+                                 chr_name = "chr1",
+                                 use.big.memory = FALSE) {
 
-  stats <- list(
-    chr1 = list(
-      DUP = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2)),
-      DEL = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2))
+  chr_dir <- file.path(save_dir, chr_name)
+
+  dir.create(
+    chr_dir,
+    recursive = TRUE,
+    showWarnings = FALSE
+  )
+
+  for (type in names(stats)) {
+
+    type_dir <- file.path(chr_dir, type)
+
+    dir.create(
+      type_dir,
+      recursive = TRUE,
+      showWarnings = FALSE
     )
-  )
 
-  # Save using your save helper
-  chr_dir.dup <- file.path(chr_dir, "DUP")
-  chr_dir.del <- file.path(chr_dir, "DEL")
+    current <- stats[[type]]
 
-  .save_chr_stats(stats$chr1$DUP, use.big.memory = FALSE, chr_dir.dup)
-  .save_chr_stats(stats$chr1$DEL, use.big.memory = FALSE, chr_dir.del)
+    if (use.big.memory) {
 
-  # Reload
-  reloaded <- load_chr_stats(chr_name, tmp, use.big.memory = FALSE)
+      for (nm in names(current)) {
 
-  # Check structure and values
-  expect_equal(names(reloaded), names(stats$chr1))
-  expect_equal(reloaded$DUP$grid, stats$chr1$DUP$grid)
-  expect_equal(reloaded$DUP$SSA, stats$chr1$DUP$SSA)
-  expect_equal(reloaded$DUP$SSB, stats$chr1$DUP$SSB)
-  expect_equal(reloaded$DUP$HAHA, stats$chr1$DUP$HAHA)
-})
+        obj <- current[[nm]]
 
+        if (inherits(obj, "Matrix") ||
+            is.matrix(obj)) {
 
-test_that("load_chr_stats works with big-memory mode", {
-  tmp <- withr::local_tempdir()
-  chr_name <- "chr2"
-  chr_dir <- file.path(tmp, chr_name)
-  dir.create(chr_dir)
+          fbm <- bigstatsr::FBM(
+            nrow = nrow(obj),
+            ncol = ncol(obj),
+            type = "double",
+            backingfile = file.path(type_dir, nm)
+          )
 
-  chr_dir.dup <- file.path(chr_dir, "DUP")
-  chr_dir.del <- file.path(chr_dir, "DEL")
+          fbm[,] <- as.matrix(obj)
 
-  # Create fake FBMs
-  HAHA <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.dup, "HAHA"))
-  HAHA$save()
-  HAHB <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.dup, "HAHB"))
-  HAHB$save()
-  HBHB <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.dup, "HBHB"))
-  HBHB$save()
-  HAX  <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.dup, "HAX"))
-  HAX$save()
-  HBX  <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.dup, "HBX"))
-  HBX$save()
+          fbm$save()
 
-  # Create fake FBMs
-  HAHA <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.del, "HAHA"))
-  HAHA$save()
-  HAHB <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.del, "HAHB"))
-  HAHB$save()
-  HBHB <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.del, "HBHB"))
-  HBHB$save()
-  HAX  <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.del, "HAX"))
-  HAX$save()
-  HBX  <- bigstatsr::FBM(4, 4, backingfile = file.path(chr_dir.del, "HBX"))
-  HBX$save()
+          current[[nm]] <- fbm
+        }
+      }
+    }
 
-  stats <- list(
-    chr2 = list(
-      DUP = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = HAHA, HAHB = HAHB, HBHB = HBHB, HAX = HAX, HBX = HBX),
-      DEL = list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = HAHA, HAHB = HAHB, HBHB = HBHB, HAX = HAX, HBX = HBX))
-  )
-
-  .save_chr_stats(stats$chr2$DUP, use.big.memory = TRUE, chr_dir.dup)
-  .save_chr_stats(stats$chr2$DEL, use.big.memory = TRUE, chr_dir.del)
-
-  # Reload
-  reloaded <- load_chr_stats(chr_name, tmp, use.big.memory = TRUE)
-
-  # Check structure
-  expect_equal(names(reloaded), names(stats$chr2))
-
-  # Check small stats reload properly
-  expect_equal(reloaded$DUP$SSA, stats$chr2$DUP$SSA)
-  expect_equal(reloaded$DUP$SSB, stats$chr2$DUP$SSB)
-
-  # Check FBMs reload as FBM class
-  expect_s4_class(reloaded$DUP$HAHA, "FBM")
-  expect_s4_class(reloaded$DUP$HBX, "FBM")
-})
-
-
-test_that("load_chr_stats handles missing CNV event types", {
-
-  library(Matrix)
-
-  tmp <- withr::local_tempdir()
-
-  make_stats <- function() {
-    list(
-      grid = c(100, 200, 300),
-      SSA = c(1, 2),
-      SSB = c(0, 1),
-      HAHA = Diagonal(2, x = c(2, 3)),
-      HAHB = Matrix(0, 2, 2, sparse = TRUE),
-      HBHB = Diagonal(2, x = c(1, 2)),
-      HAX = Matrix(0, 2, 1, sparse = TRUE),
-      HBX = Matrix(0, 2, 1, sparse = TRUE)
+    .save_chr_stats(
+      current,
+      use.big.memory = use.big.memory,
+      save_dir = type_dir,
+      cross.event = type == "DUPDEL"
     )
   }
 
-  # Case 1: DEL only
-  del_stats <- make_stats()
+  invisible(NULL)
+}
 
-  .save_chr_stats(
-    del_stats,
-    use.big.memory = FALSE,
-    file.path(tmp, "chr1", "DEL")
+expect_meta_stats_equal <- function(actual, expected,
+                                    use.big.memory = FALSE) {
+
+  expect_setequal(
+    names(actual),
+    names(expected)
   )
 
-  loaded_del <- load_chr_stats(
+  for (type in names(expected)) {
+
+    expect_setequal(
+      names(actual[[type]]),
+      names(expected[[type]])
+    )
+
+    for (nm in names(expected[[type]])) {
+
+      original <- expected[[type]][[nm]]
+
+      loaded <- actual[[type]][[nm]]
+
+      if (inherits(original, "Matrix") ||
+          is.matrix(original)) {
+
+        if (use.big.memory) {
+
+          expect_true(inherits(loaded, "FBM"))
+
+          expect_equal(
+            loaded[, , drop = FALSE],
+            as.matrix(original),
+            tolerance = 1e-10
+          )
+
+        } else {
+
+          expect_equal(loaded, original)
+        }
+
+      } else {
+
+        expect_equal(loaded, original)
+      }
+    }
+  }
+}
+
+test_that("load_chr_stats works with in-memory mode", {
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    chr_name = "chr1",
+    use.big.memory = FALSE
+  )
+
+  actual <- load_chr_stats(
     chr_name = "chr1",
     save_dir = tmp,
     use.big.memory = FALSE
   )
 
-  expect_named(loaded_del, "DEL")
-  expect_equal(loaded_del$DEL, del_stats)
-  expect_null(loaded_del$DUP)
-
-  # Case 2: DUP only
-  dup_stats <- make_stats()
-
-  .save_chr_stats(
-    dup_stats,
-    use.big.memory = FALSE,
-    file.path(tmp, "chr2", "DUP")
-  )
-
-  loaded_dup <- load_chr_stats(
-    chr_name = "chr2",
-    save_dir = tmp,
+  expect_meta_stats_equal(
+    actual,
+    stats,
     use.big.memory = FALSE
   )
 
-  expect_named(loaded_dup, "DUP")
-  expect_equal(loaded_dup$DUP, dup_stats)
-  expect_null(loaded_dup$DEL)
+  expect_named(
+    actual$DUPDEL,
+    c("HAHA", "HAHB", "HBHA", "HBHB")
+  )
+})
 
-  # Case 3: Both event types missing
-  dir.create(file.path(tmp, "chr3"))
+test_that("load_chr_stats works with big-memory mode", {
+
+  skip_if_not_installed("bigstatsr")
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    chr_name = "chr1",
+    use.big.memory = TRUE
+  )
+
+  actual <- load_chr_stats(
+    chr_name = "chr1",
+    save_dir = tmp,
+    use.big.memory = TRUE
+  )
+
+  expect_meta_stats_equal(
+    actual,
+    stats,
+    use.big.memory = TRUE
+  )
+
+  for (type in names(stats)) {
+
+    for (nm in names(actual[[type]])) {
+
+      obj <- actual[[type]][[nm]]
+
+      if (inherits(obj, "FBM")) {
+
+        expect_equal(
+          basename(obj$backingfile),
+          paste0(nm, ".bk")
+        )
+
+        expect_true(file.exists(
+          file.path(
+            tmp, "chr1", type,
+            paste0(nm, ".rds")
+          )
+        ))
+      }
+    }
+  }
+
+  # No unnecessary intermediate FBM files.
+  files <- list.files(
+    tmp, recursive = TRUE
+  )
+
+  expect_false(any(grepl(
+    "(HAX2|HBX2)\\.(bk|rds)$",
+    files
+  )))
+
+  # Cross-event statistics have no small-statistics bundle.
+  expect_false(file.exists(
+    file.path(
+      tmp, "chr1", "DUPDEL", "wo_FBM.rds"
+    )
+  ))
+})
+
+test_that("load_chr_stats handles missing CNV event types", {
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  for (use.big.memory in c(FALSE, TRUE)) {
+
+    tmp <- withr::local_tempdir()
+
+    for (type in c("DEL", "DUP")) {
+
+      expected <- stats[type]
+
+      chr_name <- if (type == "DEL") {
+        "chr1"
+      } else {
+        "chr2"
+      }
+
+      save_meta_test_stats(
+        expected,
+        save_dir = tmp,
+        chr_name = chr_name,
+        use.big.memory = use.big.memory
+      )
+
+      actual <- load_chr_stats(
+        chr_name = chr_name,
+        save_dir = tmp,
+        use.big.memory = use.big.memory
+      )
+
+      expect_named(actual, type)
+
+      expect_meta_stats_equal(
+        actual,
+        expected,
+        use.big.memory = use.big.memory
+      )
+
+      expect_null(actual$DUPDEL)
+    }
+  }
+})
+
+test_that("load_chr_stats validates chromosome directories", {
+
+  tmp <- withr::local_tempdir()
 
   expect_error(
-    load_chr_stats(
-      chr_name = "chr3",
-      save_dir = tmp
-    ),
+    load_chr_stats("chr1", tmp),
+    "Chromosome directory not found"
+  )
+
+  dir.create(file.path(tmp, "chr1"))
+
+  expect_error(
+    load_chr_stats("chr1", tmp),
     "No DEL or DUP directories"
   )
 })
 
+test_that("load_chr_stats requires cross-event covariance when needed", {
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  for (use.big.memory in c(FALSE, TRUE)) {
+
+    tmp <- withr::local_tempdir()
+
+    save_meta_test_stats(
+      stats[c("DEL", "DUP")],
+      save_dir = tmp,
+      use.big.memory = use.big.memory
+    )
+
+    expect_error(
+      load_chr_stats(
+        "chr1",
+        tmp,
+        use.big.memory = use.big.memory
+      ),
+      "Missing DUPDEL directory"
+    )
+  }
+})
+
+test_that("load_chr_stats rejects orphan cross-event statistics", {
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  save_meta_test_stats(
+    stats[c("DEL", "DUPDEL")],
+    save_dir = tmp,
+    use.big.memory = FALSE
+  )
+
+  expect_error(
+    load_chr_stats("chr1", tmp),
+    "DUPDEL directory found without both DEL and DUP"
+  )
+})
+
+test_that("load_chr_stats detects missing Matrix files", {
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats["DEL"]
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    use.big.memory = FALSE
+  )
+
+  unlink(file.path(
+    tmp, "chr1", "DEL", "SS.rds"
+  ))
+
+  expect_error(
+    load_chr_stats(
+      "chr1", tmp,
+      use.big.memory = FALSE
+    ),
+    "Missing Summary Statistics"
+  )
+})
+
+test_that("load_chr_stats detects missing FBM metadata files", {
+
+  skip_if_not_installed("bigstatsr")
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats["DEL"]
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    use.big.memory = TRUE
+  )
+
+  unlink(file.path(
+    tmp, "chr1", "DEL", "HAX.rds"
+  ))
+
+  expect_error(
+    load_chr_stats(
+      "chr1", tmp,
+      use.big.memory = TRUE
+    ),
+    "Missing FBM files"
+  )
+})
+
+test_that("load_chr_stats detects missing small statistics", {
+
+  skip_if_not_installed("bigstatsr")
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats["DEL"]
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    use.big.memory = TRUE
+  )
+
+  unlink(file.path(
+    tmp, "chr1", "DEL", "wo_FBM.rds"
+  ))
+
+  expect_error(
+    load_chr_stats(
+      "chr1", tmp,
+      use.big.memory = TRUE
+    ),
+    "Missing Small Statistics Bundle"
+  )
+})
+
+test_that("load_chr_stats detects incomplete cross-event statistics", {
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  stats <- studies[[1L]]$stats
+
+  stats$DUPDEL$HBHA <- NULL
+
+  save_meta_test_stats(
+    stats,
+    save_dir = tmp,
+    use.big.memory = FALSE
+  )
+
+  expect_error(
+    load_chr_stats(
+      "chr1", tmp,
+      use.big.memory = FALSE
+    ),
+    "Incomplete summary statistics"
+  )
+})
+
+test_that("saved and loaded summary statistics reproduce FedCONCUR results", {
+
+  skip_if_not_installed("bigstatsr")
+
+  tmp <- withr::local_tempdir()
+
+  studies <- make_meta_studies()
+
+  scenarios <- make_meta_scenarios()
+
+  for (scenario in names(scenarios)) {
+
+    event_sets <- scenarios[[scenario]]
+
+    input <- select_meta_events(
+      studies, event_sets
+    )
+
+    expected <- reference_meta_result(
+      studies, event_sets
+    )$pvalues
+
+    for (use.big.memory in c(FALSE, TRUE)) {
+
+      backend <- if (use.big.memory) {
+        "FBM"
+      } else {
+        "Matrix"
+      }
+
+      loaded <- lapply(
+        seq_along(input),
+        function(k) {
+
+          study_dir <- file.path(
+            tmp,
+            scenario,
+            backend,
+            paste0("study", k)
+          )
+
+          save_meta_test_stats(
+            input[[k]],
+            save_dir = study_dir,
+            use.big.memory = use.big.memory
+          )
+
+          load_chr_stats(
+            chr_name = "chr1",
+            save_dir = study_dir,
+            use.big.memory = use.big.memory
+          )
+        }
+      )
+
+      actual <- do.call(
+        FedCONCUR, loaded
+      )
+
+      expect_equal(
+        actual,
+        expected,
+        tolerance = 1e-6,
+        info = paste(scenario, backend)
+      )
+    }
+  }
+})

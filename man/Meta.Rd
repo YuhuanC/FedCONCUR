@@ -2,28 +2,42 @@
 % Please edit documentation in R/Meta.R
 \name{load_chr_stats}
 \alias{load_chr_stats}
-\title{Load summary statistics (FBM + RDS or all-in-RDS)}
+\title{Retrieve saved study-specific summary statistics}
 \usage{
 load_chr_stats(chr_name, save_dir, use.big.memory = FALSE)
 }
 \arguments{
-\item{chr_name}{A character. Chromosome name, e.g. "chr1".}
+\item{chr_name}{A character. Chromosome name, e.g. \code{"chr1"}.}
 
-\item{save_dir}{A directory path where summary statistics were saved.}
+\item{save_dir}{A directory path where study-specific summary
+statistics were saved.}
 
-\item{use.big.memory}{Logical. If \code{TRUE}, load FBMs plus small RDS;
-if \code{FALSE}, load full list from \code{SS.rds}.}
+\item{use.big.memory}{Logical. If \code{TRUE}, reattach file-backed
+matrices and load the accompanying RDS files, if applicable.
+If \code{FALSE}, load summary statistics from \code{SS.rds} files.
+The value must match the storage format used when saving the
+summary statistics.}
 }
 \value{
-A list with elements \code{DUP} and \code{DEL}, each containing
-summary statistics identical in structure to the Worker output.
+A list of chromosome-specific summary statistics with
+elements \code{DUP} and/or \code{DEL}, depending on the available
+CNV event types. When both event types are present, the list
+also contains \code{DUPDEL}, which stores the cross-event
+covariance components. The returned list has the same structure
+as the chromosome-specific output from \code{get_SS()} and can
+be directly supplied to \code{FedCONCUR()}.
 }
 \description{
-Load summary statistics (FBM + RDS or all-in-RDS)
+Retrieve saved study-specific summary statistics
+}
+\details{
+When both deletion and duplication summary statistics
+are present, the corresponding cross-event covariance
+components are required.
 }
 \section{Functions}{
 \itemize{
-\item \code{load_chr_stats()}: A convenient function to retrieve Worker result
+\item \code{load_chr_stats()}: Retrieve saved study-specific summary statistics.
 
 }}
 \examples{
@@ -50,11 +64,10 @@ s1_SS <- get_SS(
 )
 
 tmp <- withr::local_tempdir()
-chr_name <- "chr1"
-chr_dir <- file.path(tmp, chr_name)
-res_s1 <- save_res(s1_SS, chr_dir)
+save_dir <- file.path(tmp, "study1")
+res_s1 <- save_res(s1_SS, save_dir)
 
-loaded_s1 <- load_chr_stats("chr1",chr_dir)
+loaded_s1 <- load_chr_stats("chr1", save_dir)
 
 s2_SS <- get_SS(
   cnvData = study2$cnv,

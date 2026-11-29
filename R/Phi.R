@@ -1,165 +1,210 @@
-# Multiply grid length and combine blocks to get Phi for eigen-decomp
-
-#' Use grid length as weight to update covariance Matrix Phi
+#' Apply fragment-length weights and combine covariance matrices
 #'
-#' @noRd
-#' @param blocks A `meta` object from `meta.data` list.
-#' @param grid A vector. The grid boundaries of the combined studies.
+#' @description Applies federated fragment-length weights to the
+#' aggregated covariance components, removes inactive dimensions,
+#' and constructs the covariance matrix for eigendecomposition.
 #'
-#' @return A sparse Matrix. The combined Phi variance-covariance Matrix.
+#' @param blocks A list containing aggregated covariance components
+#'   HAHA, HAHB, and HBHB.
+#' @param grid A numeric vector of federated fragment boundaries.
+#'
+#' @return A sparse covariance matrix.
+#'
 #' @import Matrix
-#'
+#' @noRd
 #' @keywords internal
-
 .combineBlocksSmall <- function(blocks, grid) {
 
-  sG_H <- rep(diff(grid), times = 2L) |> sqrt()
+  L <- length(grid) - 1L
+  n_events <- nrow(blocks$HAHA) / L
 
-  colN <- diff(blocks$HAHA@p)
-  weight <- sG_H[blocks$HAHA@i + 1L] * sG_H[rep(seq_along(colN), colN)]
-  blocks$HAHA@x <- blocks$HAHA@x * weight
+  stopifnot(n_events %in% c(1L, 2L))
 
-  colN <- diff(blocks$HAHB@p)
-  weight <- sG_H[blocks$HAHB@i + 1L] * sG_H[rep(seq_along(colN), colN)]
-  blocks$HAHB@x <- blocks$HAHB@x * weight
+  # Fragment-length weights
+  sG_H <- sqrt(rep(diff(grid), times = n_events))
 
-  colN <- diff(blocks$HBHB@p)
-  weight <- sG_H[blocks$HBHB@i + 1L] * sG_H[rep(seq_along(colN), colN)]
-  blocks$HBHB@x <- blocks$HBHB@x * weight
+  W <- Matrix::Diagonal(x = sG_H)
+
+  # Apply length weighting
+  for (block in c("HAHA", "HAHB", "HBHB")) {
+
+    blocks[[block]] <- W %*% blocks[[block]] %*% W
+  }
+
+  # Identify active rows and columns
+  tol <- 1e-15
 
   nonzeros <- list()
-  nonzeros$HAHA <- apply(blocks$HAHA, 2, function(x) any(x > 1e-15 | x < -1e-15))
-  nonzeros$HAHB <- apply(blocks$HAHB, 2, function(x) any(x > 1e-15 | x < -1e-15))
-  nonzeros$HBHA <- apply(blocks$HAHB, 1, function(x) any(x > 1e-15 | x < -1e-15))
-  nonzeros$HBHB <- apply(blocks$HBHB, 2, function(x) any(x > 1e-15 | x < -1e-15))
 
-  # handle the columns first:
-  cols_non_zero_left <- nonzeros$HAHA | nonzeros$HBHA #(left side of phi)
-  cols_non_zero_right <- nonzeros$HAHB | nonzeros$HBHB #(right side of phi)
+  nonzeros$HAHA <-
+    Matrix::colSums(abs(blocks$HAHA) > tol) > 0L
 
-  phi_top <- cbind(blocks$HAHA[cols_non_zero_left, cols_non_zero_left, drop=FALSE],
-                   blocks$HAHB[cols_non_zero_left, cols_non_zero_right, drop=FALSE])
-  phi_bottom <- cbind(Matrix::t(blocks$HAHB)[cols_non_zero_right, cols_non_zero_left, drop=FALSE],
-                      blocks$HBHB[cols_non_zero_right, cols_non_zero_right, drop=FALSE])
-  phi <- rbind(phi_top, phi_bottom)
+  nonzeros$HAHB <-
+    Matrix::colSums(abs(blocks$HAHB) > tol) > 0L
+
+  nonzeros$HBHA <-
+    Matrix::rowSums(abs(blocks$HAHB) > tol) > 0L
+
+  nonzeros$HBHB <-
+    Matrix::colSums(abs(blocks$HBHB) > tol) > 0L
+
+  cols_non_zero_left <-
+    nonzeros$HAHA | nonzeros$HBHA
+
+  cols_non_zero_right <-
+    nonzeros$HAHB | nonzeros$HBHB
+
+  if (!any(cols_non_zero_left) &&
+      !any(cols_non_zero_right)) {
+
+    stop("All covariance components are numerically zero.",
+         call. = FALSE)
+  }
+
+  # Extract active covariance components
+  AA <- blocks$HAHA[
+    cols_non_zero_left,
+    cols_non_zero_left,
+    drop = FALSE
+  ]
+
+  AB <- blocks$HAHB[
+    cols_non_zero_left,
+    cols_non_zero_right,
+    drop = FALSE
+  ]
+
+  BB <- blocks$HBHB[
+    cols_non_zero_right,
+    cols_non_zero_right,
+    drop = FALSE
+  ]
+
+  # Construct the final covariance matrix
+  phi <- rbind(
+    cbind(AA, AB),
+    cbind(Matrix::t(AB), BB)
+  )
 
   phi
 }
 
-#' Use grid length as weight to update FBM Phi
+#' Apply fragment-length weights and combine covariance FBMs
 #'
-#' @noRd
-#' @param blocks A `meta` object from `meta.data` list.
-#' @param grid A vector. The grid boundaries of the combined studies.
+#' @description Applies federated fragment-length weights to the
+#' aggregated covariance components, removes inactive dimensions,
+#' and constructs the covariance FBM for eigendecomposition
+#' using blockwise computations.
 #'
-#' @return A FBM object. The combined Phi FBM.
+#' @param blocks A list containing aggregated covariance components
+#'   HAHA, HAHB, and HBHB.
+#' @param grid A numeric vector of federated fragment boundaries.
+#' @param block.size Number of columns processed per block.
+#'
+#' @return An FBM containing the combined covariance matrix.
+#'
 #' @import bigstatsr
-#'
+#' @noRd
 #' @keywords internal
-#'
-.combineBlocksBig <- function(blocks, grid) {
-  # multiply all blocks by the grid unit size
+.combineBlocksBig <- function(blocks, grid,
+                              block.size = 100L) {
 
-  sG_H <- rep(diff(grid), times = 2L) |> sqrt()
+  L <- length(grid) - 1L
+  N <- nrow(blocks$HAHA)
+  n_events <- N / L
 
-  for (block in c("HAHA", "HAHB", "HBHB")) {
-    tmp <- bigstatsr::big_apply(
-      X = blocks[[block]],
-      a.FUN = function(X, ind, gg, hh) {
-        hh[, ind] <- X[, ind] %*% diag(gg[ind]) * gg
-      },
-      a.combine = 'c',
-      block.size = 100,
-      gg = sG_H,
-      hh = blocks[[block]]
-    )
+  stopifnot(n_events %in% c(1L, 2L))
+
+  sG_H <- sqrt(rep(diff(grid), times = n_events))
+
+  tol <- 1e-15
+
+  # Identify active dimensions
+  active_A <- rep(FALSE, N)
+  active_B <- rep(FALSE, N)
+
+  for (j0 in seq.int(1L, N, by = block.size)) {
+
+    j1 <- min(j0 + block.size - 1L, N)
+    ind <- j0:j1
+
+    # Fragment-length weights for the current block
+    weight <- tcrossprod(sG_H, sG_H[ind])
+
+    AA <- blocks$HAHA[, ind, drop = FALSE] * weight
+    AB <- blocks$HAHB[, ind, drop = FALSE] * weight
+    BB <- blocks$HBHB[, ind, drop = FALSE] * weight
+
+    active_A[ind] <- active_A[ind] |
+      (colSums(abs(AA) > tol) > 0L)
+
+    active_A <- active_A |
+      (rowSums(abs(AB) > tol) > 0L)
+
+    active_B[ind] <- active_B[ind] |
+      (colSums(abs(AB) > tol) > 0L) |
+      (colSums(abs(BB) > tol) > 0L)
   }
 
-  blocks$HBHA <- bigstatsr::big_transpose(blocks$HAHB)
+  idx_A <- which(active_A)
+  idx_B <- which(active_B)
 
-  # identify columns with no non-zero values
-  nonzeros <- list()
-  for (block in c("HAHA", "HAHB", "HBHA", "HBHB")) {
-    nonzeros[[block]] <- bigstatsr::big_apply(
-      X = blocks[[block]],
-      a.FUN = function(X, ind) {
-        colSums(abs(X[, ind])) > 1e-15
-      },
-      a.combine = 'c',
-      block.size = 100
-    )
+  n_A <- length(idx_A)
+  n_B <- length(idx_B)
+
+  # Handle the case where all covariance components are zero
+  if (n_A + n_B == 0L) {
+    stop("All covariance components are numerically zero.",
+         call. = FALSE)
   }
 
-  # handle the columns first:
-  cols_non_zero_left <- {nonzeros$HAHA} | {nonzeros$HBHA} #(left side of phi)
-  cols_non_zero_right <- {nonzeros$HAHB} | {nonzeros$HBHB} #(right side of phi)
-
-  HAHA_small <- bigstatsr::big_copy(blocks$HAHA, which(cols_non_zero_left), which(cols_non_zero_left))
-  file.remove(blocks$HAHA$backingfile)
-  HAHB_small <- bigstatsr::big_copy(blocks$HAHB, which(cols_non_zero_left), which(cols_non_zero_right))
-  file.remove(blocks$HAHB$backingfile)
-  HBHB_small <- bigstatsr::big_copy(blocks$HBHB, which(cols_non_zero_right), which(cols_non_zero_right))
-  file.remove(blocks$HBHB$backingfile)
-  HBHA_small <- bigstatsr::big_copy(blocks$HBHA, which(cols_non_zero_right), which(cols_non_zero_left))
-  file.remove(blocks$HBHA$backingfile)
-
-  phi <- bigstatsr::FBM(nrow = nrow(HAHA_small) + nrow(HBHA_small),
-                        ncol = ncol(HAHA_small) + ncol(HAHB_small),
-                        type = "double", init = 0.0)
-
-  offset <- nrow(HAHA_small)
-  offsetc <- ncol(HAHA_small)
-
-  tmp <- bigstatsr::big_apply(
-    X = HAHA_small,
-    a.FUN = function(X, ind, phi) {
-      phi[seq_len(nrow(X)), ind] <- X[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    phi = phi
+  # Allocate the final covariance FBM
+  phi <- bigstatsr::FBM(
+    nrow = n_A + n_B,
+    ncol = n_A + n_B,
+    type = "double",
+    init = 0.0
   )
-  file.remove(HAHA_small$backingfile)
 
-  tmp <- bigstatsr::big_apply(
-    X = HAHB_small,
-    a.FUN = function(X, ind, phi, offsetc) {
-      phi[seq_len(nrow(X)), ind + offsetc] <- X[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    phi = phi,
-    offsetc = offsetc
-  )
-  file.remove(HAHB_small$backingfile)
+  # Populate HAHA
+  if (n_A > 0L) {
 
-  tmp <- bigstatsr::big_apply(
-    X = HBHA_small,
-    a.FUN = function(X, ind, phi, offset) {
-      phi[seq_len(nrow(X)) + offset, ind] <- X[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    phi = phi,
-    offset = offset
-  )
-  file.remove(HBHA_small$backingfile)
+    for (j0 in seq.int(1L, n_A, by = block.size)) {
 
-  tmp <- bigstatsr::big_apply(
-    X = HBHB_small,
-    a.FUN = function(X, ind, phi, offsetc) {
-      phi[seq_len(nrow(X)) + offset, ind + offsetc] <- X[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    phi = phi,
-    offsetc = offsetc
-  )
-  file.remove(HBHB_small$backingfile)
+      j1 <- min(j0 + block.size - 1L, n_A)
+      ind <- j0:j1
+      cols <- idx_A[ind]
+
+      phi[seq_len(n_A), ind] <-
+        blocks$HAHA[idx_A, cols, drop = FALSE] *
+        tcrossprod(sG_H[idx_A], sG_H[cols])
+    }
+  }
+
+  # Populate HAHB, HBHA, and HBHB
+  if (n_B > 0L) {
+
+    for (j0 in seq.int(1L, n_B, by = block.size)) {
+
+      j1 <- min(j0 + block.size - 1L, n_B)
+      ind <- j0:j1
+      cols <- idx_B[ind]
+
+      if (n_A > 0L) {
+
+        AB <- blocks$HAHB[idx_A, cols, drop = FALSE] *
+          tcrossprod(sG_H[idx_A], sG_H[cols])
+
+        phi[seq_len(n_A), n_A + ind] <- AB
+
+        phi[n_A + ind, seq_len(n_A)] <- t(AB)
+      }
+
+      phi[n_A + seq_len(n_B), n_A + ind] <-
+        blocks$HBHB[idx_B, cols, drop = FALSE] *
+        tcrossprod(sG_H[idx_B], sG_H[cols])
+    }
+  }
 
   phi
 }
@@ -185,47 +230,160 @@
 
 }
 
-.combineDELDUP <- function(del, dup) {
-  
-  if (inherits(del$meta$HAHA, "FBM")) {
+
+#' Combine deletion and duplication covariance matrices
+#'
+#' @description Combines aggregated within-event and cross-event
+#' covariance components using in-memory matrices.
+#'
+#' @param del A list containing aggregated deletion summary statistics.
+#' @param dup A list containing aggregated duplication summary statistics.
+#' @param cross_meta A list containing aggregated cross-event covariance
+#'   components, or NULL if no study contains both event types.
+#'
+#' @return A list containing the combined covariance components
+#'   in its meta element.
+#'
+#' @noRd
+#' @keywords internal
+.combineDELDUP.Matrix <- function(del, dup, cross_meta) {
+
+  if (is.null(cross_meta)) {
+
     for (el in c("HAHA", "HAHB", "HBHB")) {
-      nrow_A <- nrow(del$meta[[el]])
-      ncol_A <- ncol(del$meta[[el]])
-      nrow_B <- nrow(dup$meta[[el]])
-      ncol_B <- ncol(dup$meta[[el]])
-    
-      total_rows <- nrow_A + nrow_B
-      total_cols <- ncol_A + ncol_B
-    
-      FBM_Combined <- FBM(
-        nrow = total_rows,
-        ncol = total_cols,
-        type = typeof(del$meta[[el]]),
-        backingfile = tempfile(paste0(el, "_combined"), tmpdir = tempdir()))$save()
-    
-      chunk_size <- 100L
-    
-      for (start_row in seq(1L, nrow_A, by = chunk_size)) {
-        end_row <- min(start_row + chunk_size - 1L, nrow_A)
-        FBM_Combined[start_row:end_row, 1:ncol_A] <- del$meta[[el]][start_row:end_row, ]
-      }
-    
-      row_start_B_combined <- nrow_A + 1L
-      col_start_B_combined <- ncol_A + 1L
-      for (start_row in seq(1L, nrow_B, by = chunk_size)) {
-        end_row <- min(start_row + chunk_size - 1L, nrow_B)
-        combined_start <- row_start_B_combined + (start_row - 1L)
-        combined_end <- row_start_B_combined + (end_row - 1L)
-        FBM_Combined[combined_start:combined_end, col_start_B_combined:total_cols] <- dup$meta[[el]][start_row:end_row, ]
-      }
-      del$meta[[el]] <- FBM_Combined
-    }    
+      del$meta[[el]] <- Matrix::bdiag(
+        del$meta[[el]],
+        dup$meta[[el]]
+      )
+    }
+
   } else {
-    del$meta$HAHA <- Matrix::bdiag(del$meta$HAHA, dup$meta$HAHA)
-    del$meta$HAHB <- Matrix::bdiag(del$meta$HAHB, dup$meta$HAHB)
-    del$meta$HBHB <- Matrix::bdiag(del$meta$HBHB, dup$meta$HBHB)
+
+    del$meta$HAHA <- rbind(
+      cbind(
+        del$meta$HAHA,
+        Matrix::t(cross_meta$HAHA)
+      ),
+      cbind(
+        cross_meta$HAHA,
+        dup$meta$HAHA
+      )
+    )
+
+    del$meta$HAHB <- rbind(
+      cbind(
+        del$meta$HAHB,
+        Matrix::t(cross_meta$HBHA)
+      ),
+      cbind(
+        cross_meta$HAHB,
+        dup$meta$HAHB
+      )
+    )
+
+    del$meta$HBHB <- rbind(
+      cbind(
+        del$meta$HBHB,
+        Matrix::t(cross_meta$HBHB)
+      ),
+      cbind(
+        cross_meta$HBHB,
+        dup$meta$HBHB
+      )
+    )
   }
-  
-  return(del)
-  
+
+  del
 }
+
+#' Combine deletion and duplication covariance FBMs
+#'
+#' @description Combines aggregated within-event and cross-event
+#' covariance components using blockwise file-backed matrix computations.
+#'
+#' @param del A list containing aggregated deletion summary statistics.
+#' @param dup A list containing aggregated duplication summary statistics.
+#' @param cross_meta A list containing aggregated cross-event covariance
+#'   components, or NULL if no study contains both event types.
+#' @param block.size Number of columns processed per block.
+#'
+#' @return A list containing the combined covariance FBMs
+#'   in its meta element.
+#'
+#' @noRd
+#' @keywords internal
+.combineDELDUP.FBM <- function(del, dup, cross_meta,
+                               block.size = 100L) {
+
+  L <- nrow(del$meta$HAHA)
+
+  idx_del <- seq_len(L)
+  idx_dup <- L + seq_len(L)
+
+  for (el in c("HAHA", "HAHB", "HBHB")) {
+
+    combined <- bigstatsr::FBM(
+      nrow = 2L * L,
+      ncol = 2L * L,
+      type = "double",
+      init = 0.0
+    )
+
+    # Identify the upper-right cross-event component
+    upper_el <- if (el == "HAHB") "HBHA" else el
+
+    for (j0 in seq.int(1L, L, by = block.size)) {
+
+      j1 <- min(j0 + block.size - 1L, L)
+      ind <- j0:j1
+
+      # Upper-left: DEL
+      combined[idx_del, ind] <-
+        del$meta[[el]][, ind, drop = FALSE]
+
+      # Lower-right: DUP
+      combined[idx_dup, L + ind] <-
+        dup$meta[[el]][, ind, drop = FALSE]
+
+      if (!is.null(cross_meta)) {
+
+        # Lower-left: DUP x DEL
+        combined[idx_dup, ind] <-
+          cross_meta[[el]][, ind, drop = FALSE]
+
+        # Upper-right: DEL x DUP
+        combined[idx_del, L + ind] <-
+          t(cross_meta[[upper_el]][ind, , drop = FALSE])
+      }
+    }
+
+    del$meta[[el]] <- combined
+  }
+
+  del
+}
+
+#' Combine aggregated deletion and duplication covariance components
+#'
+#' @param del A list containing aggregated deletion summary statistics.
+#' @param dup A list containing aggregated duplication summary statistics.
+#' @param cross_meta A list containing aggregated cross-event covariance
+#'   components, or NULL if no study contains both event types.
+#' @param use.big.memory A logical value indicating whether
+#'   to use file-backed matrix computations.
+#'
+#' @return A list containing the combined covariance components
+#'   in its meta element.
+#'
+#' @noRd
+#' @keywords internal
+.combineDELDUP <- function(del, dup, cross_meta,
+                           use.big.memory) {
+
+  if (use.big.memory) {
+    .combineDELDUP.FBM(del, dup, cross_meta)
+  } else {
+    .combineDELDUP.Matrix(del, dup, cross_meta)
+  }
+}
+

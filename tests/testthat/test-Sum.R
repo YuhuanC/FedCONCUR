@@ -1,768 +1,1099 @@
+make_sum_studies <- function(L = 3L) {
+
+  withr::with_seed(12345, {
+
+    grid <- seq_len(L + 1L) * 100
+
+    make_event <- function(p) {
+
+      A <- matrix(rnorm(L * L), L, L)
+      B <- matrix(rnorm(L * L), L, L)
+
+      list(
+        grid = grid,
+        SSA = rnorm(L),
+        SSB = rnorm(L),
+
+        HAHA = Matrix::Matrix(
+          tcrossprod(A), sparse = TRUE
+        ),
+
+        HAHB = Matrix::Matrix(
+          matrix(rnorm(L * L), L, L),
+          sparse = TRUE
+        ),
+
+        HBHB = Matrix::Matrix(
+          tcrossprod(B), sparse = TRUE
+        ),
+
+        HAX = Matrix::Matrix(
+          matrix(rnorm(L * p), L, p),
+          sparse = TRUE
+        ),
+
+        HBX = Matrix::Matrix(
+          matrix(rnorm(L * p), L, p),
+          sparse = TRUE
+        )
+      )
+    }
+
+    make_cross <- function() {
+
+      fields <- c("HAHA", "HAHB", "HBHA", "HBHB")
+
+      out <- lapply(fields, function(nm) {
+
+        Matrix::Matrix(
+          matrix(rnorm(L * L), L, L),
+          sparse = TRUE
+        )
+      })
+
+      names(out) <- fields
+
+      out
+    }
+
+    study1 <- list(
+      DUP = make_event(p = 2L),
+      DEL = make_event(p = 2L),
+      DUPDEL = make_cross()
+    )
+
+    study2 <- list(
+      DUP = make_event(p = 3L),
+      DEL = make_event(p = 3L),
+      DUPDEL = make_cross()
+    )
+
+    list(study1, study2)
+  })
+}
+
+
+make_sum_meta <- function(studies, type = "DEL") {
+
+  out <- lapply(studies, `[[`, type)
+
+  out <- Filter(Negate(is.null), out)
+
+  out$meta <- list()
+
+  out
+}
+
+
+sum_to_matrix <- function(x) {
+
+  if (inherits(x, "FBM")) {
+    x[, , drop = FALSE]
+  } else {
+    as.matrix(x)
+  }
+}
+
+reference_sum_within <- function(meta.data, x, y) {
+
+  HH <- paste0("H", x, "H", y)
+  HX <- paste0("H", x, "X")
+  HY <- paste0("H", y, "X")
+
+  studies <- meta.data
+  studies$meta <- NULL
+
+  adjusted <- lapply(studies, function(study) {
+
+    sum_to_matrix(study[[HH]]) -
+      tcrossprod(
+        sum_to_matrix(study[[HX]]),
+        sum_to_matrix(study[[HY]])
+      )
+  })
+
+  Reduce(`+`, adjusted)
+}
+
+
+reference_sum_cross <- function(studies, x, y) {
+
+  HH <- paste0("H", x, "H", y)
+  HX <- paste0("H", x, "X")
+  HY <- paste0("H", y, "X")
+
+  studies <- Filter(
+    function(study) !is.null(study$DUPDEL),
+    studies
+  )
+
+  if (length(studies) == 0L) {
+    return(NULL)
+  }
+
+  adjusted <- lapply(studies, function(study) {
+
+    sum_to_matrix(study$DUPDEL[[HH]]) -
+      tcrossprod(
+        sum_to_matrix(study$DUP[[HX]]),
+        sum_to_matrix(study$DEL[[HY]])
+      )
+  })
+
+  Reduce(`+`, adjusted)
+}
+
 test_that(".sumHxHx.Matrix works", {
-  library(Matrix)
 
-  study1 <- list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2)
-  )
+  studies <- make_sum_studies()
 
-  study2 <- list(grid = c(100,250,350),
-                 SSA = c(2,1,0,1),
-                 SSB = c(0,0,0,1),
-                 HAHA = rbind(cbind(Matrix(c(0,1,0,1),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(2,0,0,0),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(0,1,0,1,2,0,0,0),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(0,0,0,1,0,0,0,0),nrow = 4,ncol = 2)
-  )
+  for (type in c("DEL", "DUP")) {
 
-  grid.meta <- c(100,150,200,250,300,350)
+    meta.data <- make_sum_meta(studies, type)
 
-  study_SS <- list()
+    for (x in c("A", "B")) {
 
-  study_SS <- rlist::list.append(study_SS, study1)
+      HH <- paste0("H", x, "H", x)
 
-  study_SS <- rlist::list.append(study_SS, study2)
+      expected <- reference_sum_within(
+        meta.data, x, x
+      )
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = grid.meta)
-  meta.data1$meta <- list()
+      actual <- .sumHxHx.Matrix(
+        meta.data, x
+      )
 
-  meta.data2 <- meta.data1
+      expect_equal(
+        as.matrix(actual$meta[[HH]]),
+        expected,
+        tolerance = 1e-10
+      )
 
-  meta.data2$meta[["HAHA"]] <- meta.data2[[1L]][["HAHA"]] -
-    as(tcrossprod(meta.data2[[1L]][["HAX"]]), "symmetricMatrix") +
-    meta.data2[[2L]][["HAHA"]] -
-    as(tcrossprod(meta.data2[[2L]][["HAX"]]), "symmetricMatrix")
+      expect_true(
+        isSymmetric(actual$meta[[HH]])
+      )
 
-  meta.data2[[1L]][["HAHA"]] <- NULL
-  meta.data2[[2L]][["HAHA"]] <- NULL
+      # Aggregated components are removed from
+      # the returned study-specific lists.
+      expect_null(actual[[1L]][[HH]])
+      expect_null(actual[[2L]][[HH]])
 
-  expect_equal(.sumHxHx.Matrix(meta.data1, "A"), meta.data2)
+      # All other study components are retained.
+      for (i in 1:2) {
 
-  # test for B
-  meta.data3 <- meta.data1
+        remaining <- setdiff(
+          names(meta.data[[i]]), HH
+        )
 
-  meta.data3$meta[["HBHB"]] <- meta.data3[[1L]][["HBHB"]] -
-    as(tcrossprod(meta.data3[[1L]][["HBX"]]), "symmetricMatrix") +
-    meta.data3[[2L]][["HBHB"]] -
-    as(tcrossprod(meta.data3[[2L]][["HBX"]]), "symmetricMatrix")
-
-  meta.data3[[1L]][["HBHB"]] <- NULL
-  meta.data3[[2L]][["HBHB"]] <- NULL
-
-  expect_equal(.sumHxHx.Matrix(meta.data1, "B"), meta.data3)
-
+        expect_equal(
+          actual[[i]][remaining],
+          meta.data[[i]][remaining]
+        )
+      }
+    }
+  }
 })
+
 
 test_that(".sumHxHy.Matrix works", {
-  library(Matrix)
 
-  study1 <- list(grid = c(150,200,300),
-                 SSA = c(1,0,0,2),
-                 SSB = c(1,0,0,0),
-                 HAHA = rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(0,0,0,2),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(1,0,0,0),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(1,0,0,1,0,0,0,1),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(1,0,0,0,0,0,0,0),nrow = 4,ncol = 2)
-  )
+  studies <- make_sum_studies()
 
-  study2 <- list(grid = c(100,250,350),
-                 SSA = c(2,1,0,1),
-                 SSB = c(0,0,0,1),
-                 HAHA = rbind(cbind(Matrix(c(0,1,0,1),nrow = 2,ncol = 2),
-                                    Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                              cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                    Matrix(c(2,0,0,0),nrow = 2,ncol = 2))),
-                 HAHB = forceSymmetric(rbind(cbind(Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HBHB = forceSymmetric(rbind(cbind(Matrix(c(0,0,0,1),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)),
-                                             cbind(Matrix(rep(0,4),nrow = 2,ncol = 2),
-                                                   Matrix(rep(0,4),nrow = 2,ncol = 2)))),
-                 HAX = Matrix(c(0,1,0,1,2,0,0,0),nrow = 4,ncol = 2),
-                 HBX = Matrix(c(0,0,0,1,0,0,0,0),nrow = 4,ncol = 2)
-  )
+  for (type in c("DEL", "DUP")) {
 
-  grid.meta <- c(100,150,200,250,300,350)
+    meta.data <- make_sum_meta(studies, type)
 
-  study_SS <- list()
+    expected <- reference_sum_within(
+      meta.data, "A", "B"
+    )
 
-  study_SS <- rlist::list.append(study_SS, study1)
+    actual <- .sumHxHy.Matrix(meta.data)
 
-  study_SS <- rlist::list.append(study_SS, study2)
+    expect_equal(
+      as.matrix(actual$meta$HAHB),
+      expected,
+      tolerance = 1e-10
+    )
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = grid.meta)
-  meta.data1$meta <- list()
+    # HAHB is not necessarily symmetric.
+    expect_false(isSymmetric(expected))
 
-  meta.data2 <- meta.data1
+    expect_null(actual[[1L]]$HAHB)
+    expect_null(actual[[2L]]$HAHB)
 
-  meta.data2$meta$HAHB <- meta.data2[[1L]]$HAHB -
-    tcrossprod(meta.data2[[1L]]$HAX,meta.data2[[1L]]$HBX) +
-    meta.data2[[2L]]$HAHB -
-    tcrossprod(meta.data2[[2L]]$HAX,meta.data2[[2L]]$HBX)
+    for (i in 1:2) {
 
-  meta.data2[[1L]]$HAHB <- NULL
-  meta.data2[[2L]]$HAHB <- NULL
+      remaining <- setdiff(
+        names(meta.data[[i]]), "HAHB"
+      )
 
-  expect_equal(.sumHxHy.Matrix(meta.data1), meta.data2)
+      expect_equal(
+        actual[[i]][remaining],
+        meta.data[[i]][remaining]
+      )
+    }
+  }
 })
 
-test_that(".sumHxHx.FBM works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".sumHxHx.FBM works", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+  # Multiple blocks and a final single-row block.
+  studies <- make_sum_studies(L = 201L)
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  for (type in c("DEL", "DUP")) {
+
+    meta.data <- make_sum_meta(studies, type)
+
+    meta.fbm <- make_sum_meta(
+      studies_fbm, type
     )
 
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+    for (x in c("A", "B")) {
 
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
-  })
+      HH <- paste0("H", x, "H", x)
+      HX <- paste0("H", x, "X")
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+      expected <- reference_sum_within(
+        meta.data, x, x
+      )
 
-  study_SS <- list()
+      actual <- .sumHxHx.FBM(
+        meta.fbm, x
+      )
 
-  study_SS <- rlist::list.append(study_SS, study1)
+      expect_true(
+        inherits(actual$meta[[HH]], "FBM")
+      )
 
-  study_SS <- rlist::list.append(study_SS, study2)
+      expect_equal(
+        actual$meta[[HH]][, , drop = FALSE],
+        expected,
+        tolerance = 1e-8
+      )
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
+      expect_null(actual[[1L]][[HH]])
+      expect_null(actual[[2L]][[HH]])
 
-  meta.data2 <- meta.data1
+      # Original FBMs must remain unchanged.
+      for (i in 1:2) {
 
-  # Convert HAHA Matrix into a matrix
-  meta.data2[[1L]][["HAHA"]] <- as.matrix(meta.data2[[1L]][["HAHA"]])
-  # Convert HAHA matrix into an FBM
-  meta.data2[[1L]][["HAHA"]] <- as_FBM(meta.data2[[1L]][["HAHA"]])
-  # Convert HAX Matrix into a matrix
-  meta.data2[[1L]][["HAX"]] <- as.matrix(meta.data2[[1L]][["HAX"]])
-  # Convert HAX matrix into an FBM
-  meta.data2[[1L]][["HAX"]] <- as_FBM(meta.data2[[1L]][["HAX"]])
+        for (nm in c(HH, HX)) {
 
-  # Convert HAHA Matrix into a matrix
-  meta.data2[[2L]][["HAHA"]] <- as.matrix(meta.data2[[2L]][["HAHA"]])
-  # Convert a matrix into an FBM
-  meta.data2[[2L]][["HAHA"]] <- as_FBM(meta.data2[[2L]][["HAHA"]])
+          expect_equal(
+            meta.fbm[[i]][[nm]][, , drop = FALSE],
+            as.matrix(meta.data[[i]][[nm]]),
+            tolerance = 1e-10
+          )
 
-  # Convert HAX Matrix into a matrix
-  meta.data2[[2L]][["HAX"]] <- as.matrix(meta.data2[[2L]][["HAX"]])
-  # Convert HAX matrix into an FBM
-  meta.data2[[2L]][["HAX"]] <- as_FBM(meta.data2[[2L]][["HAX"]])
-
-  Matrix.res <- .sumHxHx.Matrix(meta.data1, "A")
-  Matrix.res$meta[["HAHA"]] <- as.matrix(Matrix.res$meta[["HAHA"]])
-
-  act.res <- .sumHxHx.FBM(meta.data2, "A")
-  expect_s4_class(act.res$meta[["HAHA"]], "FBM")
-  act.res$meta[["HAHA"]] <- act.res$meta[["HAHA"]][]
-
-  # Test for "A"
-  expect_equal(act.res$meta, Matrix.res$meta)
-
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[1L]][["HBHB"]] <- as.matrix(meta.data2[[1L]][["HBHB"]])
-  # Convert HBHB matrix into an FBM
-  meta.data2[[1L]][["HBHB"]] <- as_FBM(meta.data2[[1L]][["HBHB"]])
-  # Convert HBX Matrix into a matrix
-  meta.data2[[1L]][["HBX"]] <- as.matrix(meta.data2[[1L]][["HBX"]])
-  # Convert HBX matrix into an FBM
-  meta.data2[[1L]][["HBX"]] <- as_FBM(meta.data2[[1L]][["HBX"]])
-
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[2L]][["HBHB"]] <- as.matrix(meta.data2[[2L]][["HBHB"]])
-  # Convert HBHB matrix into an FBM
-  meta.data2[[2L]][["HBHB"]] <- as_FBM(meta.data2[[2L]][["HBHB"]])
-
-  # Convert HBX Matrix into a matrix
-  meta.data2[[2L]][["HBX"]] <- as.matrix(meta.data2[[2L]][["HBX"]])
-  # Convert HBX matrix into an FBM
-  meta.data2[[2L]][["HBX"]] <- as_FBM(meta.data2[[2L]][["HBX"]])
-
-  Matrix.res <- .sumHxHx.Matrix(meta.data1, "B")
-  Matrix.res$meta[["HBHB"]] <- as.matrix(Matrix.res$meta[["HBHB"]])
-
-  act.res <- .sumHxHx.FBM(meta.data2, "B")
-  expect_s4_class(act.res$meta[["HBHB"]], "FBM")
-  act.res$meta[["HBHB"]] <- act.res$meta[["HBHB"]][]
-
-  # Test for "B"
-  expect_equal(act.res$meta, Matrix.res$meta)
+          expect_true(file.exists(
+            meta.fbm[[i]][[nm]]$backingfile
+          ))
+        }
+      }
+    }
+  }
 })
 
 
-test_that(".sumHxHy.FBM works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".sumHxHy.FBM works", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+  studies <- make_sum_studies(L = 201L)
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  for (type in c("DEL", "DUP")) {
+
+    meta.data <- make_sum_meta(studies, type)
+
+    meta.fbm <- make_sum_meta(
+      studies_fbm, type
     )
 
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+    expected <- reference_sum_within(
+      meta.data, "A", "B"
     )
-  })
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+    actual <- .sumHxHy.FBM(meta.fbm)
 
-  study_SS <- list()
+    expect_true(
+      inherits(actual$meta$HAHB, "FBM")
+    )
 
-  study_SS <- rlist::list.append(study_SS, study1)
+    expect_equal(
+      actual$meta$HAHB[, , drop = FALSE],
+      expected,
+      tolerance = 1e-8
+    )
 
-  study_SS <- rlist::list.append(study_SS, study2)
+    expect_null(actual[[1L]]$HAHB)
+    expect_null(actual[[2L]]$HAHB)
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
+    for (i in 1:2) {
 
-  meta.data2 <- meta.data1
+      for (nm in c("HAHB", "HAX", "HBX")) {
 
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[1L]]$HAHB <- as.matrix(meta.data2[[1L]]$HAHB)
-  # Convert HBHB matrix into an FBM
-  meta.data2[[1L]]$HAHB <- as_FBM(meta.data2[[1L]]$HAHB)
+        expect_equal(
+          meta.fbm[[i]][[nm]][, , drop = FALSE],
+          as.matrix(meta.data[[i]][[nm]]),
+          tolerance = 1e-10
+        )
 
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[2L]]$HAHB <- as.matrix(meta.data2[[2L]]$HAHB)
-  # Convert HBHB matrix into an FBM
-  meta.data2[[2L]]$HAHB <- as_FBM(meta.data2[[2L]]$HAHB)
+        expect_true(file.exists(
+          meta.fbm[[i]][[nm]]$backingfile
+        ))
+      }
+    }
+  }
+})
 
-  # Convert HAX Matrix into a matrix
-  meta.data2[[1L]]$HAX <- as.matrix(meta.data2[[1L]]$HAX)
-  # Convert HAX matrix into an FBM
-  meta.data2[[1L]]$HAX <- as_FBM(meta.data2[[1L]]$HAX)
-  # Convert HBX Matrix into a matrix
-  meta.data2[[1L]]$HBX <- as.matrix(meta.data2[[1L]]$HBX)
-  # Convert HBX matrix into an FBM
-  meta.data2[[1L]]$HBX <- as_FBM(meta.data2[[1L]]$HBX)
+test_that("within-event aggregation wrappers select Matrix backend", {
 
-  # Convert HAX Matrix into a matrix
-  meta.data2[[2L]]$HAX <- as.matrix(meta.data2[[2L]]$HAX)
-  # Convert HAX matrix into an FBM
-  meta.data2[[2L]]$HAX <- as_FBM(meta.data2[[2L]]$HAX)
-  # Convert HBX Matrix into a matrix
-  meta.data2[[2L]]$HBX <- as.matrix(meta.data2[[2L]]$HBX)
-  # Convert HBX matrix into an FBM
-  meta.data2[[2L]]$HBX <- as_FBM(meta.data2[[2L]]$HBX)
+  studies <- make_sum_studies()
 
-  Matrix.res <- .sumHxHy.Matrix(meta.data1)
-  Matrix.res$meta$HAHB <- as.matrix(Matrix.res$meta$HAHB)
+  meta.data <- make_sum_meta(studies)
 
-  act.res <- .sumHxHy.FBM(meta.data2)
-  expect_s4_class(act.res$meta$HAHB, "FBM")
-  act.res$meta$HAHB <- act.res$meta$HAHB[]
+  expect_equal(
+    .sumHAHA(meta.data, use.big.memory = FALSE),
+    .sumHxHx.Matrix(meta.data, "A")
+  )
 
-  expect_equal(act.res$meta, Matrix.res$meta)
+  expect_equal(
+    .sumHAHB(meta.data, use.big.memory = FALSE),
+    .sumHxHy.Matrix(meta.data)
+  )
+
+  expect_equal(
+    .sumHBHB(meta.data, use.big.memory = FALSE),
+    .sumHxHx.Matrix(meta.data, "B")
+  )
+})
+
+
+test_that("within-event aggregation wrappers select FBM backend", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_sum_studies()
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  meta.data <- make_sum_meta(studies)
+
+  meta.fbm <- make_sum_meta(studies_fbm)
+
+  wrappers <- list(
+    HAHA = .sumHAHA,
+    HAHB = .sumHAHB,
+    HBHB = .sumHBHB
+  )
+
+  for (nm in names(wrappers)) {
+
+    fun <- wrappers[[nm]]
+
+    expected <- fun(
+      meta.data,
+      use.big.memory = FALSE
+    )
+
+    actual <- fun(
+      meta.fbm,
+      use.big.memory = TRUE
+    )
+
+    expect_true(
+      inherits(actual$meta[[nm]], "FBM")
+    )
+
+    expect_equal(
+      actual$meta[[nm]][, , drop = FALSE],
+      as.matrix(expected$meta[[nm]]),
+      tolerance = 1e-8
+    )
+  }
+})
+
+test_that(".sumCrossHH.Matrix works", {
+
+  studies <- make_sum_studies()
+
+  for (x in c("A", "B")) {
+
+    for (y in c("A", "B")) {
+
+      expected <- reference_sum_cross(
+        studies, x, y
+      )
+
+      actual <- .sumCrossHH.Matrix(
+        studies, x, y
+      )
+
+      expect_equal(
+        as.matrix(actual),
+        expected,
+        tolerance = 1e-10
+      )
+    }
+  }
+
+  # Cross-event components are not necessarily symmetric.
+  AA <- .sumCrossHH.Matrix(studies, "A", "A")
+
+  AB <- .sumCrossHH.Matrix(studies, "A", "B")
+
+  BA <- .sumCrossHH.Matrix(studies, "B", "A")
+
+  expect_false(isSymmetric(as.matrix(AA)))
+
+  expect_false(isTRUE(all.equal(
+    as.matrix(AB),
+    as.matrix(BA)
+  )))
+
+  expect_false(isTRUE(all.equal(
+    as.matrix(AB),
+    t(as.matrix(BA))
+  )))
+})
+
+test_that(".sumCrossHH.FBM works", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_sum_studies(L = 201L)
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  for (x in c("A", "B")) {
+
+    for (y in c("A", "B")) {
+
+      expected <- reference_sum_cross(
+        studies, x, y
+      )
+
+      actual <- .sumCrossHH.FBM(
+        studies_fbm,
+        x,
+        y,
+        block.size = 100L
+      )
+
+      expect_true(inherits(actual, "FBM"))
+
+      expect_equal(
+        actual[, , drop = FALSE],
+        expected,
+        tolerance = 1e-8
+      )
+    }
+  }
+
+  # Verify that aggregation does not modify
+  # any original study-specific FBMs.
+  for (i in seq_along(studies)) {
+
+    for (type in names(studies[[i]])) {
+
+      for (nm in names(studies[[i]][[type]])) {
+
+        obj <- studies_fbm[[i]][[type]][[nm]]
+
+        if (inherits(obj, "FBM")) {
+
+          expect_equal(
+            obj[, , drop = FALSE],
+            as.matrix(studies[[i]][[type]][[nm]]),
+            tolerance = 1e-10
+          )
+
+          expect_true(file.exists(
+            obj$backingfile
+          ))
+        }
+      }
+    }
+  }
+})
+
+test_that(".sumCrossHH returns all four covariance components", {
+
+  studies <- make_sum_studies()
+
+  actual <- .sumCrossHH(
+    studies,
+    use.big.memory = FALSE
+  )
+
+  expect_named(
+    actual,
+    c("HAHA", "HAHB", "HBHA", "HBHB")
+  )
+
+  for (x in c("A", "B")) {
+
+    for (y in c("A", "B")) {
+
+      nm <- paste0("H", x, "H", y)
+
+      expect_equal(
+        as.matrix(actual[[nm]]),
+        reference_sum_cross(studies, x, y),
+        tolerance = 1e-10
+      )
+    }
+  }
+})
+
+
+test_that(".sumCrossHH selects FBM backend", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_sum_studies()
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  expected <- .sumCrossHH(
+    studies,
+    use.big.memory = FALSE
+  )
+
+  actual <- .sumCrossHH(
+    studies_fbm,
+    use.big.memory = TRUE
+  )
+
+  expect_named(actual, names(expected))
+
+  for (nm in names(expected)) {
+
+    expect_true(inherits(actual[[nm]], "FBM"))
+
+    expect_equal(
+      actual[[nm]][, , drop = FALSE],
+      as.matrix(expected[[nm]]),
+      tolerance = 1e-8
+    )
+  }
+})
+
+test_that(".sumCrossHH handles missing event types", {
+
+  studies <- make_sum_studies()
+
+  # Study 1 has both events.
+  # Study 2 has DEL only.
+  missing_dup <- list(
+    studies[[1L]],
+    studies[[2L]]["DEL"]
+  )
+
+  # Study 1 has DUP only.
+  # Study 2 has both events.
+  missing_del <- list(
+    studies[[1L]]["DUP"],
+    studies[[2L]]
+  )
+
+  for (scenario in list(missing_dup, missing_del)) {
+
+    actual <- .sumCrossHH(
+      scenario,
+      use.big.memory = FALSE
+    )
+
+    expect_named(
+      actual,
+      c("HAHA", "HAHB", "HBHA", "HBHB")
+    )
+
+    for (x in c("A", "B")) {
+
+      for (y in c("A", "B")) {
+
+        nm <- paste0("H", x, "H", y)
+
+        expect_equal(
+          as.matrix(actual[[nm]]),
+          reference_sum_cross(scenario, x, y),
+          tolerance = 1e-10
+        )
+      }
+    }
+  }
+
+  # Neither study contains both events.
+  separate_events <- list(
+    studies[[1L]]["DEL"],
+    studies[[2L]]["DUP"]
+  )
+
+  expect_null(.sumCrossHH(
+    separate_events,
+    use.big.memory = FALSE
+  ))
+
+  expect_null(.sumCrossHH.Matrix(
+    separate_events, "A", "A"
+  ))
+})
+
+
+test_that(".sumCrossHH.FBM handles missing event types", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_sum_studies()
+
+  scenarios <- list(
+
+    missing_dup = list(
+      studies[[1L]],
+      studies[[2L]]["DEL"]
+    ),
+
+    missing_del = list(
+      studies[[1L]]["DUP"],
+      studies[[2L]]
+    ),
+
+    separate_events = list(
+      studies[[1L]]["DEL"],
+      studies[[2L]]["DUP"]
+    ),
+
+    del_only = list(
+      studies[[1L]]["DEL"],
+      studies[[2L]]["DEL"]
+    ),
+
+    dup_only = list(
+      studies[[1L]]["DUP"],
+      studies[[2L]]["DUP"]
+    )
+  )
+
+  for (scenario in names(scenarios)) {
+
+    data <- scenarios[[scenario]]
+
+    data_fbm <- lapply(
+      data, .convertStudyToFBM
+    )
+
+    expected <- .sumCrossHH(
+      data,
+      use.big.memory = FALSE
+    )
+
+    actual <- .sumCrossHH(
+      data_fbm,
+      use.big.memory = TRUE
+    )
+
+    if (is.null(expected)) {
+
+      expect_null(actual)
+
+      expect_null(.sumCrossHH.FBM(
+        data_fbm, "A", "A"
+      ))
+
+    } else {
+
+      for (nm in names(expected)) {
+
+        expect_true(
+          inherits(actual[[nm]], "FBM")
+        )
+
+        expect_equal(
+          actual[[nm]][, , drop = FALSE],
+          as.matrix(expected[[nm]]),
+          tolerance = 1e-8,
+          info = paste(scenario, nm)
+        )
+      }
+    }
+  }
 })
 
 test_that(".as_FBM_if_needed works", {
-  withr::local_tempdir()
 
-  HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-  HAHA <- (HA1 + t(HA1)) / 2
+  skip_if_not_installed("bigstatsr")
 
-  fbm <- .as_FBM_if_needed(HAHA)
+  withr::with_seed(12345, {
 
-  expect_true(inherits(fbm, "FBM"))
-  expect_equal(as.matrix(fbm[]), as.matrix(HAHA))
-
-  HAHA <- as.matrix(HAHA)
-  HAHA <- as_FBM(HAHA)
-
-  res <- .as_FBM_if_needed(HAHA)
-
-  expect_identical(res, HAHA)
-})
-
-test_that(".sumHAHA works",{
-  library(Matrix)
-  library(bigstatsr)
-
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
-
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+    x <- matrix(
+      rnorm(7L * 201L),
+      nrow = 7L,
+      ncol = 201L
     )
   })
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+  sparse_x <- Matrix::Matrix(
+    x, sparse = TRUE
+  )
 
-  study_SS <- list()
+  for (input in list(x, sparse_x)) {
 
-  study_SS <- rlist::list.append(study_SS, study1)
+    actual <- .as_FBM_if_needed(
+      input,
+      block.size = 100L
+    )
 
-  study_SS <- rlist::list.append(study_SS, study2)
+    expect_true(inherits(actual, "FBM"))
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
+    expect_equal(dim(actual), dim(x))
 
-  meta.data2 <- meta.data1
+    expect_equal(
+      actual[, , drop = FALSE],
+      x,
+      tolerance = 1e-10
+    )
 
-  meta.data3 <- meta.data1
+    # An existing FBM should be returned unchanged.
+    expect_identical(
+      .as_FBM_if_needed(actual),
+      actual
+    )
+  }
 
-  expect_equal(.sumHAHA(meta.data1), .sumHxHx.Matrix(meta.data1, "A"))
+  # Single-column matrix.
+  single_col <- matrix(1:5, ncol = 1L)
 
-  # Convert HAHA Matrix into a matrix
-  meta.data3[[1L]][["HAHA"]] <- as.matrix(meta.data3[[1L]][["HAHA"]])
-  # Convert HAHA matrix into an FBM
-  meta.data3[[1L]][["HAHA"]] <- as_FBM(meta.data3[[1L]][["HAHA"]])
-  # Convert HAX Matrix into a matrix
-  meta.data3[[1L]][["HAX"]] <- as.matrix(meta.data3[[1L]][["HAX"]])
-  # Convert HAX matrix into an FBM
-  meta.data3[[1L]][["HAX"]] <- as_FBM(meta.data3[[1L]][["HAX"]])
+  actual <- .as_FBM_if_needed(single_col)
 
-  act.res2 <- .sumHAHA(meta.data3)
-  expect_s4_class(act.res2$meta[["HAHA"]], "FBM")
-  act.res2$meta[["HAHA"]] <- act.res2$meta[["HAHA"]][]
+  expect_equal(
+    actual[, , drop = FALSE],
+    single_col
+  )
 
-  # Convert HAHA Matrix into a matrix
-  meta.data2[[1L]][["HAHA"]] <- as.matrix(meta.data2[[1L]][["HAHA"]])
-  # Convert HAHA matrix into an FBM
-  meta.data2[[1L]][["HAHA"]] <- as_FBM(meta.data2[[1L]][["HAHA"]])
-  # Convert HAX Matrix into a matrix
-  meta.data2[[1L]][["HAX"]] <- as.matrix(meta.data2[[1L]][["HAX"]])
-  # Convert HAX matrix into an FBM
-  meta.data2[[1L]][["HAX"]] <- as_FBM(meta.data2[[1L]][["HAX"]])
+  expect_error(
+    .as_FBM_if_needed(1:5),
+    "Input must be a matrix, Matrix, or FBM"
+  )
 
-  # Convert HAHA Matrix into a matrix
-  meta.data2[[2L]][["HAHA"]] <- as.matrix(meta.data2[[2L]][["HAHA"]])
-  # Convert a matrix into an FBM
-  meta.data2[[2L]][["HAHA"]] <- as_FBM(meta.data2[[2L]][["HAHA"]])
-
-  # Convert HAX Matrix into a matrix
-  meta.data2[[2L]][["HAX"]] <- as.matrix(meta.data2[[2L]][["HAX"]])
-  # Convert HAX matrix into an FBM
-  meta.data2[[2L]][["HAX"]] <- as_FBM(meta.data2[[2L]][["HAX"]])
-
-  act.res <- .sumHAHA(meta.data2)
-  expect_s4_class(act.res$meta[["HAHA"]], "FBM")
-  act.res$meta[["HAHA"]] <- act.res$meta[["HAHA"]][]
-
-  exp.res <- .sumHxHx.FBM(meta.data2, "A")
-  exp.res$meta[["HAHA"]] <- exp.res$meta[["HAHA"]][]
-
-  expect_equal(act.res$meta, exp.res$meta)
-  expect_equal(act.res2$meta, exp.res$meta)
-
+  expect_error(
+    .as_FBM_if_needed(NULL),
+    "Input must be a matrix, Matrix, or FBM"
+  )
 })
 
-test_that(".sumHAHB works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".hasFBM detects FBMs in all event types", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+  studies <- make_sum_studies()
+
+  study <- studies[[1L]]
+
+  expect_false(.hasFBM(study))
+
+  expect_false(.hasFBM(study["DEL"]))
+
+  expect_false(.hasFBM(study["DUP"]))
+
+  expect_false(.hasFBM(list()))
+
+  for (type in c("DEL", "DUP", "DUPDEL")) {
+
+    mixed <- study
+
+    mixed[[type]]$HAHA <- .as_FBM_if_needed(
+      mixed[[type]]$HAHA
     )
 
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+    expect_true(.hasFBM(mixed))
+  }
 
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
-  })
+  expect_true(.hasFBM(
+    .convertStudyToFBM(study["DEL"])
+  ))
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+  expect_true(.hasFBM(
+    .convertStudyToFBM(study["DUP"])
+  ))
 
-  study_SS <- list()
-
-  study_SS <- rlist::list.append(study_SS, study1)
-
-  study_SS <- rlist::list.append(study_SS, study2)
-
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
-
-  meta.data2 <- meta.data1
-  meta.data3 <- meta.data1
-  expect_equal(.sumHAHB(meta.data1), .sumHxHy.Matrix(meta.data1))
-
-  # Convert HAHB Matrix into a matrix
-  meta.data3[[1L]]$HAHB <- as.matrix(meta.data3[[1L]]$HAHB)
-  # Convert HAHB matrix into an FBM
-  meta.data3[[1L]]$HAHB <- as_FBM(meta.data3[[1L]]$HAHB)
-  # Convert HAX Matrix into a matrix
-  meta.data3[[1L]]$HAX <- as.matrix(meta.data3[[1L]]$HAX)
-  # Convert HAX matrix into an FBM
-  meta.data3[[1L]]$HAX <- as_FBM(meta.data3[[1L]]$HAX)
-  # Convert HBX Matrix into a matrix
-  meta.data3[[1L]]$HBX <- as.matrix(meta.data3[[1L]]$HBX)
-  # Convert HBX matrix into an FBM
-  meta.data3[[1L]]$HBX <- as_FBM(meta.data3[[1L]]$HBX)
-
-  act.res2 <- .sumHAHB(meta.data3)
-  expect_s4_class(act.res2$meta$HAHB, "FBM")
-  act.res2$meta$HAHB <- act.res2$meta$HAHB[]
-
-  # Convert HAHB Matrix into a matrix
-  meta.data2[[1L]]$HAHB <- as.matrix(meta.data2[[1L]]$HAHB)
-  # Convert HAHB matrix into an FBM
-  meta.data2[[1L]]$HAHB <- as_FBM(meta.data2[[1L]]$HAHB)
-
-  # Convert HAHB Matrix into a matrix
-  meta.data2[[2L]]$HAHB <- as.matrix(meta.data2[[2L]]$HAHB)
-  # Convert HAHB matrix into an FBM
-  meta.data2[[2L]]$HAHB <- as_FBM(meta.data2[[2L]]$HAHB)
-
-  # Convert HAX Matrix into a matrix
-  meta.data2[[1L]]$HAX <- as.matrix(meta.data2[[1L]]$HAX)
-  # Convert HAX matrix into an FBM
-  meta.data2[[1L]]$HAX <- as_FBM(meta.data2[[1L]]$HAX)
-  # Convert HBX Matrix into a matrix
-  meta.data2[[1L]]$HBX <- as.matrix(meta.data2[[1L]]$HBX)
-  # Convert HBX matrix into an FBM
-  meta.data2[[1L]]$HBX <- as_FBM(meta.data2[[1L]]$HBX)
-
-  # Convert HAX Matrix into a matrix
-  meta.data2[[2L]]$HAX <- as.matrix(meta.data2[[2L]]$HAX)
-  # Convert HAX matrix into an FBM
-  meta.data2[[2L]]$HAX <- as_FBM(meta.data2[[2L]]$HAX)
-  # Convert HBX Matrix into a matrix
-  meta.data2[[2L]]$HBX <- as.matrix(meta.data2[[2L]]$HBX)
-  # Convert HBX matrix into an FBM
-  meta.data2[[2L]]$HBX <- as_FBM(meta.data2[[2L]]$HBX)
-
-  act.res <- .sumHAHB(meta.data2)
-  expect_s4_class(act.res$meta$HAHB, "FBM")
-  act.res$meta$HAHB <- act.res$meta$HAHB[]
-
-  exp.res <- .sumHxHy.FBM(meta.data2)
-  exp.res$meta$HAHB <- exp.res$meta$HAHB[]
-
-  expect_equal(act.res$meta, exp.res$meta)
-  expect_equal(act.res2$meta, exp.res$meta)
-
+  expect_true(.hasFBM(
+    .convertStudyToFBM(study)
+  ))
 })
 
-test_that(".sumHBHB works",{
-  library(Matrix)
-  library(bigstatsr)
+test_that(".convertStudyToFBM converts all covariance components", {
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  skip_if_not_installed("bigstatsr")
 
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
+  studies <- make_sum_studies()
+
+  study <- studies[[1L]]
+
+  for (input in list(
+    study,
+    study["DEL"],
+    study["DUP"]
+  )) {
+
+    actual <- .convertStudyToFBM(input)
+
+    expect_identical(
+      names(actual),
+      names(input)
     )
 
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+    for (type in names(input)) {
 
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
-  })
+      expect_identical(
+        names(actual[[type]]),
+        names(input[[type]])
+      )
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+      for (nm in names(input[[type]])) {
 
-  study_SS <- list()
+        original <- input[[type]][[nm]]
 
-  study_SS <- rlist::list.append(study_SS, study1)
+        converted <- actual[[type]][[nm]]
 
-  study_SS <- rlist::list.append(study_SS, study2)
+        if (inherits(original, "Matrix") ||
+            is.matrix(original)) {
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
+          expect_true(
+            inherits(converted, "FBM")
+          )
 
-  meta.data2 <- meta.data1
-  meta.data3 <- meta.data1
+          expect_equal(
+            converted[, , drop = FALSE],
+            as.matrix(original),
+            tolerance = 1e-10
+          )
 
-  expect_equal(.sumHAHA(meta.data1), .sumHxHx.Matrix(meta.data1, "A"))
+        } else {
 
-  # Convert HBHB Matrix into a matrix
-  meta.data3[[1L]][["HBHB"]] <- as.matrix(meta.data3[[1L]][["HBHB"]])
-  # Convert HBHB matrix into an FBM
-  meta.data3[[1L]][["HBHB"]] <- as_FBM(meta.data3[[1L]][["HBHB"]])
-  # Convert HBX Matrix into a matrix
-  meta.data3[[1L]][["HBX"]] <- as.matrix(meta.data3[[1L]][["HBX"]])
-  # Convert HBX matrix into an FBM
-  meta.data3[[1L]][["HBX"]] <- as_FBM(meta.data3[[1L]][["HBX"]])
+          expect_identical(
+            converted,
+            original
+          )
+        }
+      }
+    }
 
-  act.res2 <- .sumHBHB(meta.data3)
-  expect_s4_class(act.res2$meta[["HBHB"]], "FBM")
-  act.res2$meta[["HBHB"]] <- act.res2$meta[["HBHB"]][]
-
-
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[1L]][["HBHB"]] <- as.matrix(meta.data2[[1L]][["HBHB"]])
-  # Convert HBHB matrix into an FBM
-  meta.data2[[1L]][["HBHB"]] <- as_FBM(meta.data2[[1L]][["HBHB"]])
-  # Convert HBX Matrix into a matrix
-  meta.data2[[1L]][["HBX"]] <- as.matrix(meta.data2[[1L]][["HBX"]])
-  # Convert HBX matrix into an FBM
-  meta.data2[[1L]][["HBX"]] <- as_FBM(meta.data2[[1L]][["HBX"]])
-
-  # Convert HBHB Matrix into a matrix
-  meta.data2[[2L]][["HBHB"]] <- as.matrix(meta.data2[[2L]][["HBHB"]])
-  # Convert HBHB matrix into an FBM
-  meta.data2[[2L]][["HBHB"]] <- as_FBM(meta.data2[[2L]][["HBHB"]])
-
-  # Convert HBX Matrix into a matrix
-  meta.data2[[2L]][["HBX"]] <- as.matrix(meta.data2[[2L]][["HBX"]])
-  # Convert HBX matrix into an FBM
-  meta.data2[[2L]][["HBX"]] <- as_FBM(meta.data2[[2L]][["HBX"]])
-
-  act.res <- .sumHBHB(meta.data2)
-  expect_s4_class(act.res$meta[["HBHB"]], "FBM")
-  act.res$meta[["HBHB"]] <- act.res$meta[["HBHB"]][]
-
-  exp.res <- .sumHxHx.FBM(meta.data2, "B")
-  exp.res$meta[["HBHB"]] <- exp.res$meta[["HBHB"]][]
-
-  expect_equal(act.res$meta, exp.res$meta)
-  expect_equal(act.res2$meta, exp.res$meta)
-
+    expect_true(.hasFBM(actual))
+  }
 })
 
-test_that(".rmStudies works",{
-  library(Matrix)
-  library(bigstatsr)
 
-  withr::with_seed(12345,{
-    # create a random sparse matrix 20 by 20
-    HA1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB1 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+test_that(".convertStudyToFBM preserves existing FBMs", {
 
-    study1 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA1 + t(HA1)) / 2,
-                   HAHB = (HAB1 + t(HAB1)) / 2,
-                   HBHB = (HB1 +t(HB1)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
+  skip_if_not_installed("bigstatsr")
 
-    HA2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
-    HAB2 <- rsparsematrix(nrow = 20, ncol = 20, density = 0.1)
+  studies <- make_sum_studies()
 
-    study2 <- list(grid = cumsum(c(sample(101:200, 1),
-                                   sample(50:100, size = 10, replace = TRUE))),
-                   SSA = sample(1:10, 20, replace = TRUE),
-                   SSB = sample(1:10, 20, replace = TRUE),
-                   HAHA = (HA2 + t(HA2)) / 2,
-                   HAHB = (HAB2 + t(HAB2)) / 2,
-                   HBHB = (HB2 +t(HB2)) / 2,
-                   HAX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5)),
-                   HBX = sparseMatrix(i = sample(1:20, 10, replace = TRUE),
-                                      j = sample(1:5, 10, replace = TRUE),
-                                      x = rnorm(10), dims = c(20, 5))
-    )
-  })
+  study <- studies[[1L]]
 
-  meta_grid <- list(study1$grid,study2$grid) |> unlist() |> unique() |> sort()
+  # Create a study with mixed Matrix and FBM components.
+  study$DEL$HAHA <- .as_FBM_if_needed(
+    study$DEL$HAHA
+  )
 
-  study_SS <- list()
+  study$DUPDEL$HAHB <- .as_FBM_if_needed(
+    study$DUPDEL$HAHB
+  )
 
-  study_SS <- rlist::list.append(study_SS, study1)
+  actual <- .convertStudyToFBM(study)
 
-  study_SS <- rlist::list.append(study_SS, study2)
+  expect_identical(
+    actual$DEL$HAHA,
+    study$DEL$HAHA
+  )
 
-  meta.data1 <- lapply(study_SS, .alignStudyToMeta, meta.grid = meta_grid)
-  meta.data1$meta <- list()
+  expect_identical(
+    actual$DUPDEL$HAHB,
+    study$DUPDEL$HAHB
+  )
 
-  meta.data2 <- meta.data1
-  meta.data2[c(1L:2L)] <- NULL
+  expect_true(
+    inherits(actual$DUP$HAX, "FBM")
+  )
 
-  expect_equal(.rmStudies(meta.data1), meta.data2)
+  expect_true(
+    inherits(actual$DEL$HBX, "FBM")
+  )
+
+  expect_true(
+    inherits(actual$DUPDEL$HBHA, "FBM")
+  )
+
+  # Repeated conversion should not allocate new FBMs.
+  expect_identical(
+    .convertStudyToFBM(actual),
+    actual
+  )
 })
 
+test_that(".rmStudies preserves aggregated statistics", {
+
+  studies <- make_sum_studies()
+
+  meta.data <- make_sum_meta(studies)
+
+  meta.data$meta <- list(
+    TS = 10.5,
+    HAHA = Matrix::Diagonal(3L),
+    HAHB = Matrix::Matrix(
+      matrix(1:9, 3L, 3L),
+      sparse = TRUE
+    ),
+    HBHB = Matrix::Diagonal(3L, x = 2)
+  )
+
+  expected <- list(meta = meta.data$meta)
+
+  actual <- .rmStudies(meta.data)
+
+  expect_named(actual, "meta")
+
+  expect_identical(actual, expected)
+
+  # Only one contributing study.
+  single_study <- list(
+    studies[[1L]]$DEL,
+    meta = meta.data$meta
+  )
+
+  expect_identical(
+    .rmStudies(single_study),
+    expected
+  )
+})
+
+test_that("sequential covariance aggregation works", {
+
+  studies <- make_sum_studies()
+
+  for (type in c("DEL", "DUP")) {
+
+    meta.data <- make_sum_meta(studies, type)
+
+    expected <- list(
+      HAHA = reference_sum_within(
+        meta.data, "A", "A"
+      ),
+      HAHB = reference_sum_within(
+        meta.data, "A", "B"
+      ),
+      HBHB = reference_sum_within(
+        meta.data, "B", "B"
+      )
+    )
+
+    actual <- meta.data
+
+    actual$meta$TS <- 10.5
+
+    actual <- .sumHAHA(
+      actual, use.big.memory = FALSE
+    )
+
+    actual <- .sumHAHB(
+      actual, use.big.memory = FALSE
+    )
+
+    actual <- .sumHBHB(
+      actual, use.big.memory = FALSE
+    )
+
+    actual <- .rmStudies(actual)
+
+    expect_named(actual, "meta")
+
+    expect_equal(actual$meta$TS, 10.5)
+
+    for (nm in names(expected)) {
+
+      expect_equal(
+        as.matrix(actual$meta[[nm]]),
+        expected[[nm]],
+        tolerance = 1e-10
+      )
+    }
+  }
+})
+
+
+test_that("sequential FBM covariance aggregation works", {
+
+  skip_if_not_installed("bigstatsr")
+
+  studies <- make_sum_studies()
+
+  studies_fbm <- lapply(
+    studies, .convertStudyToFBM
+  )
+
+  meta.data <- make_sum_meta(studies)
+
+  actual <- make_sum_meta(studies_fbm)
+
+  expected <- list(
+    HAHA = reference_sum_within(
+      meta.data, "A", "A"
+    ),
+    HAHB = reference_sum_within(
+      meta.data, "A", "B"
+    ),
+    HBHB = reference_sum_within(
+      meta.data, "B", "B"
+    )
+  )
+
+  actual$meta$TS <- 10.5
+
+  actual <- .sumHAHA(
+    actual, use.big.memory = TRUE
+  )
+
+  actual <- .sumHAHB(
+    actual, use.big.memory = TRUE
+  )
+
+  actual <- .sumHBHB(
+    actual, use.big.memory = TRUE
+  )
+
+  actual <- .rmStudies(actual)
+
+  expect_named(actual, "meta")
+
+  expect_equal(actual$meta$TS, 10.5)
+
+  for (nm in names(expected)) {
+
+    expect_true(
+      inherits(actual$meta[[nm]], "FBM")
+    )
+
+    expect_equal(
+      actual$meta[[nm]][, , drop = FALSE],
+      expected[[nm]],
+      tolerance = 1e-8
+    )
+  }
+})
