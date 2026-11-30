@@ -166,6 +166,17 @@
     init = 0.0
   )
 
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- phi$backingfile
+      rm(phi)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
+
   # Populate HAHA
   if (n_A > 0L) {
 
@@ -205,6 +216,8 @@
         tcrossprod(sG_H[idx_B], sG_H[cols])
     }
   }
+
+  completed <- TRUE
 
   phi
 }
@@ -320,6 +333,24 @@
   idx_del <- seq_len(L)
   idx_dup <- L + seq_len(L)
 
+  created_files <- character(0)
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+
+      rm(del)
+
+      if (exists("combined", inherits = FALSE)) {
+        rm(combined)
+      }
+
+      gc()
+
+      .removeTempFBMFiles(created_files)
+    }
+  }, add = TRUE)
+
   for (el in c("HAHA", "HAHB", "HBHB")) {
 
     combined <- bigstatsr::FBM(
@@ -327,6 +358,11 @@
       ncol = 2L * L,
       type = "double",
       init = 0.0
+    )
+
+    created_files <- c(
+      created_files,
+      combined$backingfile
     )
 
     # Identify the upper-right cross-event component
@@ -359,6 +395,8 @@
 
     del$meta[[el]] <- combined
   }
+
+  completed <- TRUE
 
   del
 }

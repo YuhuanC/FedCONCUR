@@ -89,7 +89,8 @@
 #' @import bigstatsr
 #'
 #' @keywords internal
-.sumHxHx.FBM <- function(meta.data, x.name) {
+.sumHxHx.FBM <- function(meta.data, x.name,
+                         block.size = 100L) {
 
   if (x.name == "A") {
     HH <- "HAHA"
@@ -103,43 +104,47 @@
   n_studies <- length(meta.data)
   idx <- c(1L:n_studies)[-meta_obj]
 
-  xx <- big_tcrossprodSelf(meta.data[[idx[1L]]][[HX]])
-
-  sum_HH <- FBM(nrow = nrow(xx), ncol = ncol(xx),
-                type = "double", init = 0.0)
-
-  tmp <- big_apply(
-    X = meta.data[[idx[1L]]][[HH]],
-    a.FUN = function(X, ind, xx, sum_HH) {
-      sum_HH[, ind] <- X[, ind] - xx[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    xx = xx,
-    sum_HH = sum_HH
+  sum_HH <- FBM(
+    nrow = nrow(meta.data[[idx[1L]]][[HH]]),
+    ncol = ncol(meta.data[[idx[1L]]][[HH]]),
+    type = "double",
+    init = 0.0
   )
 
-  meta.data[[idx[1L]]][[HH]] <- NULL
+  completed <- FALSE
 
-  for (i in idx[-1L]) {
-    xx <- big_tcrossprodSelf(meta.data[[i]][[HX]])
+  on.exit({
+    if (!completed) {
+      unused_files <- sum_HH$backingfile
+      rm(sum_HH)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
 
-    tmp <- big_apply(
-      X = meta.data[[i]][[HH]],
-      a.FUN = function(X, ind, sum_hh, xx) {
-        sum_hh[, ind] <- sum_hh[, ind] + X[, ind] - xx[, ind]
-        NULL
-      },
-      a.combine = 'c',
-      block.size = 100,
-      sum_hh = sum_HH,
-      xx = xx
-    )
+  for (i in idx) {
+
+    hh <- meta.data[[i]][[HH]]
+    hx <- meta.data[[i]][[HX]][, , drop = FALSE]
+
+    for (j0 in seq.int(1L, ncol(hh), by = block.size)) {
+
+      j1 <- min(j0 + block.size - 1L, ncol(hh))
+      ind <- j0:j1
+
+      sum_HH[, ind] <-
+        sum_HH[, ind, drop = FALSE] +
+        hh[, ind, drop = FALSE] -
+        tcrossprod(hx, hx[ind, , drop = FALSE])
+    }
+
     meta.data[[i]][[HH]] <- NULL
   }
 
   meta.data$meta[[HH]] <- sum_HH
+
+  completed <- TRUE
+
   meta.data
 }
 
@@ -156,50 +161,55 @@
 #' @import bigstatsr
 #'
 #' @keywords internal
-.sumHxHy.FBM <- function(meta.data) {
+.sumHxHy.FBM <- function(meta.data,
+                         block.size = 100L) {
 
   meta_obj <- which(names(meta.data) == "meta")
   n_studies <- length(meta.data)
   idx <- c(1L:n_studies)[-meta_obj]
 
-  hbt <- big_transpose(meta.data[[idx[1L]]]$HBX)
-
-  sum_HH <- FBM(nrow = nrow(meta.data[[idx[1L]]]$HAHB),
-                ncol = ncol(meta.data[[idx[1L]]]$HAHB),
-                type = "double", init = 0.0)
-
-  tmp <- big_apply(
-    X = meta.data[[idx[1L]]]$HAHB,
-    a.FUN = function(X, ind, hax, hbt, sum_HH) {
-      sum_HH[, ind] <- X[, ind] - hax %*% hbt[, ind]
-      NULL
-    },
-    a.combine = 'c',
-    block.size = 100,
-    hax = meta.data[[idx[1L]]]$HAX,
-    hbt = hbt,
-    sum_HH = sum_HH
+  sum_HH <- FBM(
+    nrow = nrow(meta.data[[idx[1L]]]$HAHB),
+    ncol = ncol(meta.data[[idx[1L]]]$HAHB),
+    type = "double",
+    init = 0.0
   )
-  meta.data[[idx[1L]]]$HAHB <- NULL
 
-  for (i in idx[-1L]) {
-    hbt <- big_transpose(meta.data[[i]]$HBX)
-    tmp <- big_apply(
-      X = meta.data[[i]]$HAHB,
-      a.FUN = function(X, ind, sum_hh, hax, hbt) {
-        sum_hh[, ind] <- sum_hh[, ind] + X[, ind] - hax %*% hbt[, ind]
-        NULL
-      },
-      a.combine = 'c',
-      block.size = 100,
-      sum_hh = sum_HH,
-      hax = meta.data[[i]]$HAX,
-      hbt = hbt
-    )
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- sum_HH$backingfile
+      rm(sum_HH)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
+
+  for (i in idx) {
+
+    hh <- meta.data[[i]]$HAHB
+    hx <- meta.data[[i]]$HAX[, , drop = FALSE]
+    hy <- meta.data[[i]]$HBX[, , drop = FALSE]
+
+    for (j0 in seq.int(1L, ncol(hh), by = block.size)) {
+
+      j1 <- min(j0 + block.size - 1L, ncol(hh))
+      ind <- j0:j1
+
+      sum_HH[, ind] <-
+        sum_HH[, ind, drop = FALSE] +
+        hh[, ind, drop = FALSE] -
+        tcrossprod(hx, hy[ind, , drop = FALSE])
+    }
+
     meta.data[[i]]$HAHB <- NULL
   }
 
   meta.data$meta$HAHB <- sum_HH
+
+  completed <- TRUE
+
   meta.data
 }
 
@@ -485,6 +495,17 @@
     init = 0.0
   )
 
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- sum_HH$backingfile
+      rm(sum_HH)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
+
   for (i in idx) {
 
     study <- meta.data[[i]]
@@ -504,6 +525,8 @@
         hx %*% t(hy[ind, , drop = FALSE])
     }
   }
+
+  completed <- TRUE
 
   sum_HH
 }

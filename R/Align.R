@@ -141,6 +141,17 @@
              type = "double",
              init = 0.0)
 
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- HHc$backingfile
+      rm(HHc)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
+
   for (j0 in seq.int(1L, n_bin_meta, by = 100L)) {
     j1 <- min(j0 + 100L - 1L, n_bin_meta)
     cols_meta <- j0:j1
@@ -160,6 +171,8 @@
 
     HHc[, cols_meta] <- block
   }
+
+  completed <- TRUE
 
   HHc
 
@@ -250,6 +263,16 @@
 
   HXc <- FBM(nrow = n_bin_meta, ncol = ncol(study.HX),
              type = "double", init = 0.0)
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- HXc$backingfile
+      rm(HXc)
+      gc()
+      .removeTempFBMFiles(unused_files)
+    }
+  }, add = TRUE)
 
   for (j0 in seq.int(1L, n_bin_meta, by = 100L)) {
     j1 <- min(j0 + 100L - 1L, n_bin_meta)
@@ -267,6 +290,8 @@
 
     HXc[rows_meta, ] <- block
   }
+
+  completed <- TRUE
 
   HXc
 }
@@ -311,6 +336,21 @@
   study_grid <- study.data$grid
 
   result <- list()
+  completed <- FALSE
+
+  on.exit({
+    if (!completed) {
+      unused_files <- .getFBMFiles(result)
+
+      rm(result)
+      gc()
+
+      .removeTempFBMFiles(
+        unused_files,
+        protected_files = .getFBMFiles(study.data)
+      )
+    }
+  }, add = TRUE)
 
   # Grid corresponding to the aligned summary statistics
   result$grid <- meta.grid
@@ -341,6 +381,8 @@
       meta.grid
     )
   }
+
+  completed <- TRUE
 
   result
 }

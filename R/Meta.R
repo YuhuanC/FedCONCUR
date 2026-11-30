@@ -224,6 +224,80 @@
 
 }
 
+#' Collect FBM backing file paths
+#' @noRd
+.getFBMFiles <- function(x) {
+
+  if (inherits(x, "FBM")) {
+    return(normalizePath(
+      x$backingfile,
+      winslash = "/",
+      mustWork = FALSE
+    ))
+  }
+
+  if (is.list(x)) {
+    return(unique(as.character(unlist(
+      lapply(x, .getFBMFiles),
+      use.names = FALSE
+    ))))
+  }
+
+  character(0)
+}
+
+#' Remove unused temporary FBM backing files
+#' @noRd
+.removeTempFBMFiles <- function(
+    files,
+    protected_files = character(0),
+    retained_files = character(0)) {
+
+  normalize_files <- function(x) {
+    unique(normalizePath(
+      as.character(x),
+      winslash = "/",
+      mustWork = FALSE
+    ))
+  }
+
+  files <- setdiff(
+    normalize_files(files),
+    normalize_files(c(protected_files, retained_files))
+  )
+
+  if (length(files) == 0L) {
+    return(invisible(NULL))
+  }
+
+  tmp_root <- normalizePath(
+    tempdir(),
+    winslash = "/",
+    mustWork = TRUE
+  )
+
+  files <- files[
+    startsWith(files, paste0(tmp_root, "/")) &
+      endsWith(files, ".bk")
+  ]
+
+  files <- files[file.exists(files)]
+
+  if (length(files) > 0L) {
+
+    status <- unlink(files)
+
+    if (status != 0L) {
+      warning(
+        "Unable to remove some temporary FBM backing files.",
+        call. = FALSE
+      )
+    }
+  }
+
+  invisible(NULL)
+}
+
 #' Perform Federated CNV Association Analysis
 #'
 #' Perform federated CNV association analysis by combining
@@ -380,6 +454,12 @@ FedCONCUR <- function(...) {
     logical(1)
   ))
 
+  protected_files <- if (use.big.memory) {
+    .getFBMFiles(meta.data)
+  } else {
+    character(0)
+  }
+
   if (use.big.memory) {
     meta.data <- lapply(meta.data, .convertStudyToFBM)
   }
@@ -412,11 +492,50 @@ FedCONCUR <- function(...) {
     meta.grid = meta_grid
   )
 
+  if (use.big.memory) {
+
+    unused_files <- .getFBMFiles(meta.data)
+    retained_files <- .getFBMFiles(aligned.data)
+
+    rm(meta.data)
+    gc()
+
+    .removeTempFBMFiles(
+      unused_files,
+      protected_files,
+      retained_files
+    )
+
+  } else {
+
+    rm(meta.data)
+  }
+
   # Aggregate covariate-adjusted cross-event covariance components
   cross_meta <- .sumCrossHH(
     aligned.data,
     use.big.memory = use.big.memory
   )
+
+  if (use.big.memory) {
+
+    unused_files <- .getFBMFiles(
+      lapply(aligned.data, `[[`, "DUPDEL")
+    )
+
+    aligned.data <- lapply(aligned.data, function(x) {
+      x$DUPDEL <- NULL
+      x
+    })
+
+    gc()
+
+    .removeTempFBMFiles(
+      unused_files,
+      protected_files,
+      .getFBMFiles(list(aligned.data, cross_meta))
+    )
+  }
 
   # Regroup aligned summary statistics by event type
   meta <- lapply(available_types, function(type) {
@@ -427,6 +546,9 @@ FedCONCUR <- function(...) {
   })
 
   names(meta) <- available_types
+
+  rm(aligned.data)
+
   # Aggregate within-event summary statistics
   for (type in names(meta)) {
 
@@ -436,6 +558,10 @@ FedCONCUR <- function(...) {
       meta[[type]],
       meta_grid
     )
+
+    if (use.big.memory) {
+      unused_files <- .getFBMFiles(meta[[type]])
+    }
 
     meta[[type]] <- .sumHAHA(
       meta[[type]],
@@ -453,6 +579,17 @@ FedCONCUR <- function(...) {
     )
 
     meta[[type]] <- .rmStudies(meta[[type]])
+
+    if (use.big.memory) {
+
+      gc()
+
+      .removeTempFBMFiles(
+        unused_files,
+        protected_files,
+        .getFBMFiles(list(meta, cross_meta))
+      )
+    }
   }
 
   # Sum event-specific test statistics
@@ -477,10 +614,56 @@ FedCONCUR <- function(...) {
     combined <- meta[[1L]]
   }
 
+  if (use.big.memory) {
+
+    unused_files <- .getFBMFiles(
+      list(meta, cross_meta)
+    )
+
+    rm(meta, cross_meta)
+    gc()
+
+    .removeTempFBMFiles(
+      unused_files,
+      protected_files,
+      .getFBMFiles(combined)
+    )
+  }
+
   Phi <- .combineBlocks(combined$meta, meta_grid)
 
+  if (use.big.memory) {
+
+    unused_files <- .getFBMFiles(combined)
+
+    rm(combined)
+    gc()
+
+    .removeTempFBMFiles(
+      unused_files,
+      protected_files,
+      .getFBMFiles(Phi)
+    )
+  }
+
   ee_meta <- .eigen(Phi)
-  rm("Phi")
+
+  if (use.big.memory) {
+
+    unused_files <- .getFBMFiles(Phi)
+
+    rm(Phi)
+    gc()
+
+    .removeTempFBMFiles(
+      unused_files,
+      protected_files
+    )
+
+  } else {
+
+    rm(Phi)
+  }
 
   .getPValues(
     q = TSmeta,
