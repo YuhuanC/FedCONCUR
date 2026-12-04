@@ -431,10 +431,10 @@ test_that("worker FBM assembly matches dense reference", {
 
     expected <- reference_worker_phi(event)
 
-    actual <- .combineBlocksWorkerFBM(
+    actual <- .combineBlocksBig(
       event,
       event$grid,
-      chunk_size = 2L
+      block.size = 2L
     )
 
     expect_true(inherits(actual, "FBM"))

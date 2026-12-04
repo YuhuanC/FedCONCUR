@@ -15,7 +15,7 @@ Description: Implements a meta-analysis approach for CNV collapsing tests by
     1. Worker step, which takes individual-level data input and generates portable 
     summary statistics for each study; 2. Meta step, which collects and aligns 
     study-specific summary statistics, then performs meta-analysis to get p-values.
-    See the manuascript for more details.
+    See the manuscript for more details.
 License: GPL-3
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -46,4 +46,3 @@ Depends:
     R (>= 2.10)
 LazyData: true
 Config/roxygen2/version: 8.1.1
-RoxygenNote: 7.2.3

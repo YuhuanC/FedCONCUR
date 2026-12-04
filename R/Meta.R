@@ -57,7 +57,6 @@
 #'
 #' @importFrom rlang %||%
 #' @importFrom RSpectra eigs_sym
-#' @export
 #' @keywords internal
 .eigen.Matrix <- function(phi, .force_method = NULL, ...) {
 
@@ -127,7 +126,6 @@
 #' @import bigstatsr
 #' @importFrom bigalgebra dgeev
 #' @importFrom bigmemory big.matrix
-#' @export
 #' @keywords internal
 
 .eigen.FBM <- function(phi, ...) {

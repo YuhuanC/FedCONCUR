@@ -71,7 +71,6 @@
 #' @importFrom methods as
 #'
 #' @keywords internal
-#' @export
 .dotHH.Matrix <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -113,7 +112,6 @@
 #' @import bigstatsr
 #'
 #' @keywords internal
-#' @export
 .dotHH.FBM <- function(study.HH, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -199,7 +197,6 @@
 #' @importFrom methods as
 #'
 #' @keywords internal
-#' @export
 .dotHX.Matrix <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -241,7 +238,6 @@
 #' @import bigstatsr
 #'
 #' @keywords internal
-#' @export
 .dotHX.FBM <- function(study.HX, grid.study, grid.meta, ...) {
 
   stopifnot(
@@ -434,11 +430,17 @@
 
     study_grid <- study.data$DUP$grid
 
+    # Call the generic from within the package namespace so that S3
+    # dispatch finds the unregistered internal methods.
     result$DUPDEL <- lapply(
       study.data$DUPDEL[cross_fields],
-      .dotHH,
-      grid.study = study_grid,
-      grid.meta = meta.grid
+      function(x) {
+        .dotHH(
+          x,
+          grid.study = study_grid,
+          grid.meta = meta.grid
+        )
+      }
     )
   }
 

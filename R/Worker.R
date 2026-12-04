@@ -212,6 +212,60 @@
   tcrossprod(Qscaled, Q)
 }
 
+#' Build a Subject-by-Fragment Indicator Matrix
+#'
+#' Construct the sparse \eqn{n \times L} matrix \eqn{H} whose entry
+#' \eqn{(i, l)} is 1 when subject \eqn{i} carries a selected CNV event
+#' record covering fragment \eqn{l}, and 0 otherwise. With this matrix
+#' every covariance component is a single cross product, for example
+#' \eqn{H_A^T V^{-1} H_B = } \code{crossprod(HA, HB * v)} with
+#' \code{v = 1 / phi.hat}.
+#'
+#' Records of one subject are assumed not to overlap on the fragment
+#' grid, which \code{.isCNV()} enforces for \code{get_SS()} input. Were
+#' two selected records of one subject to cover the same fragment, their
+#' contributions would be summed, matching the behaviour of
+#' \code{.computeSS()}.
+#'
+#' @noRd
+#' @param grid.ind A data.frame with columns \code{ID}, \code{lower},
+#'   and \code{upper}, as returned by \code{.matchGrid()}.
+#' @param keep A logical vector selecting the records of \code{grid.ind}
+#'   that contribute to the indicator (e.g. \code{HA} or \code{HB}).
+#' @param ids The subject IDs defining the row order of the result;
+#'   typically \code{y$ID}. Records whose ID is not in \code{ids} are
+#'   ignored.
+#' @param L The number of fragments, defining the number of columns.
+#'
+#' @return A \code{dgCMatrix} of dimension \code{length(ids)} by
+#'   \code{L}.
+#'
+#' @importFrom Matrix sparseMatrix
+#' @keywords internal
+.indicatorMatrix <- function(grid.ind, keep, ids, L) {
+
+  rows <- which(keep)
+
+  subject <- match(grid.ind$ID[rows], ids)
+  known <- !is.na(subject)
+  rows <- rows[known]
+  subject <- subject[known]
+
+  lower <- as.integer(grid.ind$lower[rows])
+  upper <- as.integer(grid.ind$upper[rows])
+  width <- upper - lower + 1L
+
+  i <- rep.int(subject, width)
+  j <- sequence(width, from = lower)
+
+  Matrix::sparseMatrix(
+    i = i,
+    j = j,
+    x = rep.int(1.0, length(i)),
+    dims = c(length(ids), as.integer(L))
+  )
+}
+
 #' Compute Covariance Components on Coarsened Grid
 #'
 #' @noRd
@@ -254,85 +308,26 @@
       .isLogicalVector(HB, nrow(grid.ind))
   )
 
-  ids <- y$ID
-
-  # Now need H^T V^{-1} X = 1/phi_hat H X and HT V^{-1} H
-
   # number of bins in coarse grid
   L <- max(grid.ind$upper)
 
-  p <- ncol(X)
+  # subject-level weights; rows of y and X are aligned
+  v <- 1.0 / phi.hat
 
-  # initialize covariance components matrices
-  HAX <- Matrix::Matrix(0.0, nrow = L, ncol = p, sparse = TRUE)
-  HBX <- Matrix::Matrix(0.0, nrow = L, ncol = p, sparse = TRUE)
-  HAHA <- Matrix::Matrix(0.0, nrow = L, ncol = L, sparse = TRUE)
-  HAHB <- Matrix::Matrix(0.0, nrow = L, ncol = L, sparse = TRUE)
-  HBHB <- Matrix::Matrix(0.0, nrow = L, ncol = L, sparse = TRUE)
+  # subject-by-fragment indicator matrices for groups A and B
+  HAm <- .indicatorMatrix(grid.ind, HA, y$ID, L)
+  HBm <- .indicatorMatrix(grid.ind, HB, y$ID, L)
 
-  # unique ID in the event data
-  unique_ids <- unique(grid.ind$ID)
+  # weighted design matrix, V^{-1} X
+  Xv <- unname(X) * v
 
-  # group the row indices of grid.ind that pertain to each ID
-  rows_by_id <- split(seq_len(nrow(grid.ind)), grid.ind$ID)
+  # H^T V^{-1} H and H^T V^{-1} X (X^T V^{-1} X)^{-1/2}
+  HAHA <- Matrix::forceSymmetric(Matrix::crossprod(HAm, HAm * v), uplo = "U")
+  HAHB <- Matrix::crossprod(HAm, HBm * v)
+  HBHB <- Matrix::forceSymmetric(Matrix::crossprod(HBm, HBm * v), uplo = "U")
 
-  for (i in unique_ids) {
-
-    # identify which rows of grid.ind pertain to the case under consideration
-    # further limit to only those with H = 1
-    rows <- rows_by_id[[as.character(i)]]
-    cases_A <- rows[HA[rows]]
-    cases_B <- rows[HB[rows]]
-
-    if (length(cases_A) + length(cases_B) > 0L) {
-      use <- match(i, ids)
-      if (is.na(use)) next
-      v <- 1.0 / phi.hat[use]
-      # Xvec <- X[use, ]
-      Xvec <- as.numeric(X[use, ])
-    } else {
-      next
-    }
-
-    if (length(cases_A) > 0L) {
-      # get all grid units spanned by the events of this case
-      idx <- unlist(Map(seq, grid.ind$lower[cases_A], grid.ind$upper[cases_A]),
-                    use.names = FALSE)
-
-      uA <- Matrix::sparseVector(x = 1.0, i = idx, length = L)
-
-      HAHA <- HAHA + v * tcrossprod(uA)
-
-      HAX <- HAX + Matrix::tcrossprod(as(uA, "sparseMatrix"), Xvec * v)
-
-      if (length(cases_B) > 0L) {
-        idxB <- unlist(Map(seq, grid.ind$lower[cases_B], grid.ind$upper[cases_B]),
-                       use.names = FALSE)
-
-        uB <- Matrix::sparseVector(x = 1.0, i = as.numeric(idxB), length = L)
-
-        HAHB <- HAHB + v * tcrossprod(uA, uB)
-        HBHB <- HBHB + v * tcrossprod(uB)
-        HBX <- HBX + Matrix::tcrossprod(as(uB, "sparseMatrix"), Xvec * v)
-      }
-
-    } else if (length(cases_B) > 0L) {
-      # get all grid units spanned by the events of this case
-      idx <- unlist(Map(seq, grid.ind$lower[cases_B], grid.ind$upper[cases_B]),
-                    use.names = FALSE)
-      uB <- Matrix::sparseVector(x = 1.0, i = idx, length = L)
-
-      HBHB <- HBHB + v * tcrossprod(uB)
-      HBX <- HBX + Matrix::tcrossprod(as(uB, "sparseMatrix"), Xvec * v)
-    }
-  }
-
-
-  HAHA <- Matrix::forceSymmetric(HAHA, uplo = "U")
-  HBHB <- Matrix::forceSymmetric(HBHB, uplo = "U")
-
-  HAX <- HAX %*% xtx_inv_sqrt
-  HBX <- HBX %*% xtx_inv_sqrt
+  HAX <- Matrix::crossprod(HAm, Xv) %*% xtx_inv_sqrt
+  HBX <- Matrix::crossprod(HBm, Xv) %*% xtx_inv_sqrt
 
   list("HAHA" = HAHA,
        "HAHB" = HAHB,
@@ -387,115 +382,85 @@
       all(!HB.del | HA.del)
   )
 
-  ids <- as.character(y$ID)
-
   # Number of bins in the common coarse grid
   L <- max(grid.ind$upper)
 
-  # Initialize cross-event covariance matrices
-  HAHA <- Matrix::Matrix(
-    0.0, nrow = L, ncol = L, sparse = TRUE
-  )
-  HAHB <- Matrix::Matrix(
-    0.0, nrow = L, ncol = L, sparse = TRUE
-  )
-  HBHA <- Matrix::Matrix(
-    0.0, nrow = L, ncol = L, sparse = TRUE
-  )
-  HBHB <- Matrix::Matrix(
-    0.0, nrow = L, ncol = L, sparse = TRUE
-  )
+  # Subject-level weights; rows of y define the subject order
+  v <- 1.0 / phi.hat
 
-  # Only subjects with both DUP and DEL events
-  unique_ids <- intersect(
-    grid.ind$ID[HA.dup],
-    grid.ind$ID[HA.del]
-  )
+  # Subject-by-fragment indicator matrices for the four dosage groups.
+  # A subject with no event of one type has an all-zero row in that
+  # type's indicators and so contributes nothing to the cross products.
+  HA_dup <- .indicatorMatrix(grid.ind, HA.dup, y$ID, L)
+  HB_dup <- .indicatorMatrix(grid.ind, HB.dup, y$ID, L)
+  HA_del <- .indicatorMatrix(grid.ind, HA.del, y$ID, L)
+  HB_del <- .indicatorMatrix(grid.ind, HB.del, y$ID, L)
 
-  # Group event records by subject ID
-  rows_by_id <- split(
-    seq_len(nrow(grid.ind)),
-    as.character(grid.ind$ID)
-  )
-
-  # Construct a sparse fragment indicator vector
-  make_u <- function(cases) {
-
-    if (length(cases) == 0L) return(NULL)
-
-    idx <- unlist(
-      Map(
-        seq,
-        grid.ind$lower[cases],
-        grid.ind$upper[cases]
-      ),
-      use.names = FALSE
-    )
-
-    idx <- unique(as.integer(idx))
-
-    Matrix::sparseVector(
-      x = rep(1.0, length(idx)),
-      i = idx,
-      length = L
-    )
-  }
-
-  for (i in as.character(unique_ids)) {
-
-    rows <- rows_by_id[[i]]
-
-    cases_A_dup <- rows[HA.dup[rows]]
-    cases_B_dup <- rows[HB.dup[rows]]
-
-    cases_A_del <- rows[HA.del[rows]]
-    cases_B_del <- rows[HB.del[rows]]
-
-    use <- match(i, ids)
-    if (is.na(use)) next
-
-    v <- 1.0 / phi.hat[use]
-
-    # Construct four sparse indicator vectors
-    uA_dup <- make_u(cases_A_dup)
-    uB_dup <- make_u(cases_B_dup)
-
-    uA_del <- make_u(cases_A_del)
-    uB_del <- make_u(cases_B_del)
-
-    # DUP A x DEL A
-    if (!is.null(uA_dup) && !is.null(uA_del)) {
-      HAHA <- HAHA +
-        v * tcrossprod(uA_dup, uA_del)
-    }
-
-    # DUP A x DEL B
-    if (!is.null(uA_dup) && !is.null(uB_del)) {
-      HAHB <- HAHB +
-        v * tcrossprod(uA_dup, uB_del)
-    }
-
-    # DUP B x DEL A
-    if (!is.null(uB_dup) && !is.null(uA_del)) {
-      HBHA <- HBHA +
-        v * tcrossprod(uB_dup, uA_del)
-    }
-
-    # DUP B x DEL B
-    if (!is.null(uB_dup) && !is.null(uB_del)) {
-      HBHB <- HBHB +
-        v * tcrossprod(uB_dup, uB_del)
-    }
-  }
-
+  # H_dup^T V^{-1} H_del: duplication fragments in rows,
+  # deletion fragments in columns
   list(
-    "HAHA" = HAHA,
-    "HAHB" = HAHB,
-    "HBHA" = HBHA,
-    "HBHB" = HBHB
+    "HAHA" = Matrix::crossprod(HA_dup, HA_del * v),
+    "HAHB" = Matrix::crossprod(HA_dup, HB_del * v),
+    "HBHA" = Matrix::crossprod(HB_dup, HA_del * v),
+    "HBHB" = Matrix::crossprod(HB_dup, HB_del * v)
   )
 }
 
+#' Fill a File-Backed Matrix with a Weighted Cross Product
+#'
+#' Compute \eqn{H_R^T \, \mathrm{diag}(v) \, H_C} from two sparse
+#' subject-by-fragment indicator matrices and write it into an existing
+#' FBM, one block of columns at a time. Only \code{length(v) * block.size}
+#' sparse entries and an \code{nrow(target) * block.size} dense slice
+#' are held in memory at once. Within each block only the rows and
+#' columns that carry nonzeros are written, so for the usual case of
+#' short CNV events relative to the fragment grid the amount written to
+#' disk is proportional to the number of nonzeros rather than to
+#' \eqn{L \times} \code{block.size}.
+#'
+#' @noRd
+#' @param target An FBM of dimension \code{ncol(HR)} by \code{ncol(HC)},
+#'   initialised to zero.
+#' @param HR,HC Sparse indicator matrices with one row per subject, as
+#'   returned by \code{.indicatorMatrix()}. \code{HR} defines the rows
+#'   of the result and \code{HC} its columns.
+#' @param v A numeric vector of subject-level weights, aligned with the
+#'   rows of \code{HR} and \code{HC}.
+#' @param block.size The number of columns written per step.
+#'
+#' @return \code{target}, invisibly, after it has been filled.
+#'
+#' @import bigstatsr
+#' @keywords internal
+.fillCrossprodFBM <- function(target, HR, HC, v, block.size = 100L) {
+
+  stopifnot(
+    identical(as.integer(dim(target)), c(ncol(HR), ncol(HC))),
+    nrow(HR) == nrow(HC),
+    length(v) == nrow(HR)
+  )
+
+  n_cols <- ncol(HC)
+
+  for (j0 in seq.int(1L, n_cols, by = block.size)) {
+
+    cols <- j0:min(j0 + block.size - 1L, n_cols)
+
+    block <- Matrix::crossprod(HR, HC[, cols, drop = FALSE] * v)
+
+    if (length(block@x) == 0L) next
+
+    # write only the rows and columns that carry nonzeros; everything
+    # else keeps the FBM's zero initialisation
+    nz_rows <- sort(unique(block@i)) + 1L
+    nz_cols <- which(diff(block@p) > 0L)
+
+    target[nz_rows, cols[nz_cols]] <-
+      as.matrix(block[nz_rows, nz_cols, drop = FALSE])
+  }
+
+  invisible(target)
+}
 
 #' Compute Covariance Components on Coarsened Grid, Return FBM
 #'
@@ -523,7 +488,8 @@
 #' @importFrom Matrix Matrix
 #' @importFrom stats model.matrix update.formula
 #' @keywords internal
-.computeCov.FBM <- function(y, X, xtx_inv_sqrt, phi.hat, grid.ind, HA, HB, save_dir) {
+.computeCov.FBM <- function(y, X, xtx_inv_sqrt, phi.hat, grid.ind, HA, HB, save_dir,
+                            block.size = 100L) {
 
   stopifnot(
     "`y` must be a data.frame" = !missing(y) && is.data.frame(y) &&
@@ -534,20 +500,26 @@
     "`grid.ind` must be a data.frame" = !missing(grid.ind) &&
       is.data.frame(grid.ind) &&
       all(c("ID", "TYPE", "lower", "upper") %in% colnames(grid.ind)),
-    "`HA` must be an integer vector" = !missing(HA) &&
+    "`HA` must be a logical vector" = !missing(HA) &&
       .isLogicalVector(HA, nrow(grid.ind)),
-    "`HB` must be a integer vector" = !missing(HB) &&
+    "`HB` must be a logical vector" = !missing(HB) &&
       .isLogicalVector(HB, nrow(grid.ind))
   )
-
-  ids <- y$ID
-
-  # Now need H^T V^{-1} X = 1/phi_hat H X and HT V^{-1} H
 
   # number of bins in coarse grid
   L <- max(grid.ind$upper)
 
   p <- ncol(X)
+
+  # subject-level weights; rows of y and X are aligned
+  v <- 1.0 / phi.hat
+
+  # subject-by-fragment indicator matrices for groups A and B
+  HAm <- .indicatorMatrix(grid.ind, HA, y$ID, L)
+  HBm <- .indicatorMatrix(grid.ind, HB, y$ID, L)
+
+  # weighted design matrix, V^{-1} X
+  Xv <- unname(X) * v
 
   # initialize covariance components FBM
   HAX <- bigstatsr::FBM(nrow = L, ncol = p,
@@ -566,72 +538,18 @@
                          type = "double", init = 0.0,
                          backingfile = file.path(save_dir, "HBHB"))
 
-  # unique ID in the event data
-  unique_ids <- unique(grid.ind$ID)
-
-  # group the row indices of grid.ind that pertain to each ID
-  rows_by_id <- split(seq_len(nrow(grid.ind)), grid.ind$ID)
-
-  for (i in unique_ids) {
-
-    # identify which rows of grid.ind pertain to the case under consideration
-    # further limit to only those with H = 1
-    rows <- rows_by_id[[as.character(i)]]
-    cases_A <- rows[HA[rows]]
-    cases_B <- rows[HB[rows]]
-
-    if (length(cases_A) + length(cases_B) > 0L) {
-      use <- match(i, ids)
-      if (is.na(use)) next
-      v <- 1.0 / phi.hat[use]
-      Xvec <- X[use, , drop = FALSE]
-    } else {
-      next
-    }
-
-    if (length(cases_A) > 0L) {
-      # get all grid units spanned by the events of this case
-      idx <- unlist(Map(seq, grid.ind$lower[cases_A], grid.ind$upper[cases_A]),
-                    use.names = FALSE)
-
-      # update H^T H and H^T X
-      HAHA[idx, idx] <- HAHA[idx, idx] + v
-      HAX[idx, ] <- HAX[idx, ] +  Xvec[rep(1L, length(idx)), ] * v
-
-      if (length(cases_B) > 0L) {
-        idxB <- unlist(Map(seq, grid.ind$lower[cases_B], grid.ind$upper[cases_B]),
-                       use.names = FALSE)
-
-        HAHB[idx, idxB] <- HAHB[idx, idxB] + v
-        HBHB[idxB, idxB] <- HBHB[idxB, idxB] + v
-
-        HBX[idxB, ] <- HBX[idxB, ] +  Xvec[rep(1L, length(idxB)), ] * v
-      }
-
-    } else if (length(cases_B) > 0L) {
-      # get all grid units spanned by the events of this case
-      idx <- unlist(Map(seq, grid.ind$lower[cases_B], grid.ind$upper[cases_B]),
-                    use.names = FALSE)
-
-      # update H^T H and H^T X
-      HBHB[idx, idx] <- HBHB[idx, idx] + v
-      HBX[idx,] <- HBX[idx, ] +   Xvec[rep(1L, length(idx)), ] * v
-    }
-  }
+  # H^T V^{-1} H, written in column blocks
+  .fillCrossprodFBM(HAHA, HAm, HAm, v, block.size)
+  .fillCrossprodFBM(HAHB, HAm, HBm, v, block.size)
+  .fillCrossprodFBM(HBHB, HBm, HBm, v, block.size)
 
   HAHA$save()
   HAHB$save()
   HBHB$save()
 
-  # Apply the covariate adjustment in place using row blocks
-  block.size <- 100L
-
-  for (i in seq.int(1L, L, by = block.size)) {
-    rows <- i:min(i + block.size - 1L, L)
-
-    HAX[rows, ] <- HAX[rows, , drop = FALSE] %*% xtx_inv_sqrt
-    HBX[rows, ] <- HBX[rows, , drop = FALSE] %*% xtx_inv_sqrt
-  }
+  # H^T V^{-1} X (X^T V^{-1} X)^{-1/2}; L by p, so written in one step
+  HAX[] <- as.matrix(Matrix::crossprod(HAm, Xv) %*% xtx_inv_sqrt)
+  HBX[] <- as.matrix(Matrix::crossprod(HBm, Xv) %*% xtx_inv_sqrt)
 
   HAX$save()
   HBX$save()
@@ -670,7 +588,8 @@
 .computeCrossCov.FBM <- function(
     y, phi.hat, grid.ind,
     HA.dup, HB.dup, HA.del, HB.del,
-    save_dir
+    save_dir,
+    block.size = 100L
 ) {
 
   stopifnot(
@@ -709,10 +628,17 @@
 
   dir.create(save_dir, recursive = TRUE, showWarnings = FALSE)
 
-  ids <- y$ID
-
   # Number of bins in the common coarse grid
   L <- max(grid.ind$upper)
+
+  # Subject-level weights; rows of y define the subject order
+  v <- 1.0 / phi.hat
+
+  # Subject-by-fragment indicator matrices for the four dosage groups
+  HA_dup <- .indicatorMatrix(grid.ind, HA.dup, y$ID, L)
+  HB_dup <- .indicatorMatrix(grid.ind, HB.dup, y$ID, L)
+  HA_del <- .indicatorMatrix(grid.ind, HA.del, y$ID, L)
+  HB_del <- .indicatorMatrix(grid.ind, HB.del, y$ID, L)
 
   # Initialize cross-event covariance components
   HAHA <- bigstatsr::FBM(
@@ -739,77 +665,12 @@
     backingfile = file.path(save_dir, "HBHB")
   )
 
-  # Only subjects with both DUP and DEL events
-  unique_ids <- intersect(
-    grid.ind$ID[HA.dup],
-    grid.ind$ID[HA.del]
-  )
-
-  # Group the row indices of grid.ind by ID
-  rows_by_id <- split(
-    seq_len(nrow(grid.ind)),
-    as.character(grid.ind$ID)
-  )
-
-  # Get all grid units spanned by the selected events
-  get_idx <- function(cases) {
-
-    if (length(cases) == 0L) return(integer(0))
-
-    unique(unlist(
-      Map(seq,
-          grid.ind$lower[cases],
-          grid.ind$upper[cases]),
-      use.names = FALSE
-    ))
-  }
-
-  for (i in as.character(unique_ids)) {
-
-    rows <- rows_by_id[[i]]
-
-    cases_A_dup <- rows[HA.dup[rows]]
-    cases_B_dup <- rows[HB.dup[rows]]
-
-    cases_A_del <- rows[HA.del[rows]]
-    cases_B_del <- rows[HB.del[rows]]
-
-    use <- match(i, ids)
-    if (is.na(use)) next
-
-    v <- 1.0 / phi.hat[use]
-
-    # Grid indices for the four dosage indicators
-    idxA_dup <- get_idx(cases_A_dup)
-    idxB_dup <- get_idx(cases_B_dup)
-
-    idxA_del <- get_idx(cases_A_del)
-    idxB_del <- get_idx(cases_B_del)
-
-    # DUP A x DEL A
-    if (length(idxA_dup) > 0L && length(idxA_del) > 0L) {
-      HAHA[idxA_dup, idxA_del] <-
-        HAHA[idxA_dup, idxA_del] + v
-    }
-
-    # DUP A x DEL B
-    if (length(idxA_dup) > 0L && length(idxB_del) > 0L) {
-      HAHB[idxA_dup, idxB_del] <-
-        HAHB[idxA_dup, idxB_del] + v
-    }
-
-    # DUP B x DEL A
-    if (length(idxB_dup) > 0L && length(idxA_del) > 0L) {
-      HBHA[idxB_dup, idxA_del] <-
-        HBHA[idxB_dup, idxA_del] + v
-    }
-
-    # DUP B x DEL B
-    if (length(idxB_dup) > 0L && length(idxB_del) > 0L) {
-      HBHB[idxB_dup, idxB_del] <-
-        HBHB[idxB_dup, idxB_del] + v
-    }
-  }
+  # H_dup^T V^{-1} H_del: duplication fragments in rows,
+  # deletion fragments in columns, written in column blocks
+  .fillCrossprodFBM(HAHA, HA_dup, HA_del, v, block.size)
+  .fillCrossprodFBM(HAHB, HA_dup, HB_del, v, block.size)
+  .fillCrossprodFBM(HBHA, HB_dup, HA_del, v, block.size)
+  .fillCrossprodFBM(HBHB, HB_dup, HB_del, v, block.size)
 
   HAHA$save()
   HAHB$save()
@@ -822,6 +683,50 @@
     "HBHA" = HBHA,
     "HBHB" = HBHB
   )
+}
+
+#' Null-Model Weights for the Score Covariance
+#'
+#' Compute the subject-level quantity whose reciprocal weights each
+#' subject's contribution to the score covariance, together with the
+#' rank of the design matrix.
+#'
+#' The name \code{phi.hat} is historical and the quantity differs in
+#' kind between the two phenotype types. For a continuous phenotype it
+#' is the residual variance estimate, the same for every subject, so
+#' that \eqn{1 / \hat\phi} is the usual \eqn{1 / \hat\sigma^2}. For a
+#' binary phenotype it is \eqn{1 / \{\hat\mu_i (1 - \hat\mu_i)\}}, the
+#' reciprocal of the Bernoulli variance, so that \eqn{1 / \hat\phi_i}
+#' is the logistic working weight \eqn{\hat\mu_i (1 - \hat\mu_i)}. In
+#' both cases the covariance code uses \code{1 / phi.hat} as the weight.
+#'
+#' @noRd
+#' @param y A data.frame with columns \code{ID}, \code{Fitted}, and
+#'   \code{Residuals} from the null regression.
+#' @param X The design matrix of the null regression, rows aligned
+#'   with \code{y}.
+#' @param phenoType \code{"bin"} or \code{"cont"}.
+#'
+#' @return A list with \code{phi.hat}, a numeric vector of length
+#'   \code{nrow(y)}, and \code{px}, the rank of \code{X}.
+#' @keywords internal
+.nullWeights <- function(y, X, phenoType = c("bin", "cont")) {
+
+  phenoType <- match.arg(phenoType)
+
+  n <- nrow(y)
+  px <- qr(X)$rank
+
+  phi.hat <- switch(
+    phenoType,
+    "cont" = rep(
+      drop(as.numeric(crossprod(y$Residuals)) / (n - px)),
+      n
+    ),
+    "bin" = 1.0 / (y$Fitted * (1.0 - y$Fitted))
+  )
+
+  list(phi.hat = phi.hat, px = px)
 }
 
 #' Compute Cross-Event Covariance Components
@@ -875,17 +780,7 @@
   HB.del <- func.del(M$TYPE, cutoff.del - 1.0)
 
   # Same null-model weights as .subscoreProcedure()
-  n <- nrow(y)
-  px <- qr(X)$rank
-
-  phi.hat <- switch(
-    phenoType,
-    "cont" = rep(
-      as.numeric(crossprod(y$Residuals) / (n - px)),
-      n
-    ),
-    "bin" = 1.0 / (y$Fitted * (1.0 - y$Fitted))
-  )
+  phi.hat <- .nullWeights(y, X, phenoType)$phi.hat
 
   if (use.big.memory) {
 
@@ -1031,10 +926,10 @@
                     "dup" = cutoff + 1.0,
                     "del" = cutoff - 1.0)
 
-  # calculate score
-  #px <- ncol(X)
-
-  px <- qr(X)$rank # wrap as if else, if binary set as 1, if continuous, try catch qr (default as ncol)
+  # null-model weights and design rank, shared with .computeCrossCov()
+  weights <- .nullWeights(y, X, phenoType)
+  px <- weights$px
+  phi.hat <- weights$phi.hat
 
   result <- list()
   result[["grid"]] <- L
@@ -1044,12 +939,6 @@
   # Compute H outside the loop -- note that HA and HB are now Logical
   HA <- do.call(func, list(M$TYPE, cutoff))
   HB <- do.call(func, list(M$TYPE, cutoff2))
-
-  n <- nrow(y)
-
-  phi.hat <- switch(phenoType,
-                    "cont" = rep(as.numeric(crossprod(y$Residuals) / {n - px})|> drop(), nrow(y)),
-                    "bin" = 1.0 / {y$Fitted * {1.0 - y$Fitted}})
 
   Convfun <- .computeCov(y, X, phi.hat, M, HA, HB,
                          use.big.memory = use.big.memory, save_dir)
@@ -1522,136 +1411,6 @@
   phi
 }
 
-#' Construct the Worker-Site Covariance Matrix Using File-Backed Matrices
-#'
-#' Identify active covariance components, apply fragment-length
-#' weighting, and assemble the final covariance matrix in blocks.
-#'
-#' @param blocks A list of file-backed covariance components
-#'   (\code{HAHA}, \code{HAHB}, and \code{HBHB}).
-#' @param grid A numeric vector of study-specific grid boundaries.
-#' @param chunk_size An integer specifying the block size for
-#'   processing file-backed matrices.
-#'
-#' @return A symmetric file-backed covariance matrix with
-#'   fragment-length weighting applied and inactive rows and
-#'   columns removed.
-#' @noRd
-.combineBlocksWorkerFBM <- function(blocks, grid,
-                                    chunk_size = 100L) {
-
-  L <- nrow(blocks$HAHA)
-
-  base_w <- sqrt(diff(grid))
-
-  if (L %% length(base_w) != 0L) {
-    stop("Covariance dimensions are incompatible with grid.")
-  }
-
-  w <- rep(base_w, times = L / length(base_w))
-
-  stopifnot(
-    all(vapply(
-      blocks[c("HAHA", "HAHB", "HBHB")],
-      function(x) {
-        identical(as.integer(dim(x)), c(L, L))
-      },
-      logical(1)
-    ))
-  )
-
-  active_A <- rep(FALSE, L)
-  active_B <- rep(FALSE, L)
-
-  # Identify nonzero columns of HAHA, HAHB, HBHB
-  # and nonzero rows of HAHB.
-  for (j in seq.int(1L, L, by = chunk_size)) {
-    cols <- j:min(j + chunk_size - 1L, L)
-
-    for (i in seq.int(1L, L, by = chunk_size)) {
-      rows <- i:min(i + chunk_size - 1L, L)
-
-      AA <- blocks$HAHA[rows, cols, drop = FALSE]
-      AB <- blocks$HAHB[rows, cols, drop = FALSE]
-      BB <- blocks$HBHB[rows, cols, drop = FALSE]
-
-      active_A[cols] <- active_A[cols] |
-        colSums(abs(AA) > 1e-15) > 0
-
-      active_A[rows] <- active_A[rows] |
-        rowSums(abs(AB) > 1e-15) > 0
-
-      active_B[cols] <- active_B[cols] |
-        colSums(abs(AB) > 1e-15) > 0 |
-        colSums(abs(BB) > 1e-15) > 0
-    }
-  }
-
-  idx_A <- which(active_A)
-  idx_B <- which(active_B)
-
-  nA <- length(idx_A)
-  nB <- length(idx_B)
-  n <- nA + nB
-
-  if (n == 0L) {
-    stop("All covariance components are zero.",
-         call. = FALSE)
-  }
-
-  Phi <- bigstatsr::FBM(
-    nrow = n,
-    ncol = n,
-    type = "double",
-    init = 0
-  )
-
-  copy_block <- function(source, row_idx, col_idx,
-                         row_offset, col_offset,
-                         transpose = FALSE) {
-
-    if (!length(row_idx) || !length(col_idx)) {
-      return(invisible(NULL))
-    }
-
-    for (i in seq.int(1L, length(row_idx),
-                      by = chunk_size)) {
-
-      ir <- i:min(i + chunk_size - 1L, length(row_idx))
-      rr <- row_idx[ir]
-
-      for (j in seq.int(1L, length(col_idx),
-                        by = chunk_size)) {
-
-        jc <- j:min(j + chunk_size - 1L, length(col_idx))
-        cc <- col_idx[jc]
-
-        block <- source[rr, cc, drop = FALSE]
-        block <- sweep(block, 1L, w[rr], `*`)
-        block <- sweep(block, 2L, w[cc], `*`)
-
-        if (transpose) {
-          Phi[col_offset + jc, row_offset + ir] <-
-            t(block)
-        } else {
-          Phi[row_offset + ir, col_offset + jc] <-
-            block
-        }
-      }
-    }
-
-    invisible(NULL)
-  }
-
-  copy_block(blocks$HAHA, idx_A, idx_A, 0L, 0L)
-  copy_block(blocks$HAHB, idx_A, idx_B, 0L, nA)
-  copy_block(blocks$HAHB, idx_A, idx_B, 0L, nA,
-             transpose = TRUE)
-  copy_block(blocks$HBHB, idx_B, idx_B, nA, nA)
-
-  Phi
-}
-
 .adjustWorkerCov <- function(phi, HAX, HBX) {
 
   phi$HAHA <- phi$HAHA -
@@ -1726,6 +1485,35 @@
          call. = FALSE)
   }
 
+  use_fbm <- inherits(
+    if (has_del) ss$DEL$HAHA else ss$DUP$HAHA,
+    "FBM"
+  )
+
+  if (use_fbm) {
+
+    # The study's own summary statistics must survive. Every other FBM
+    # created below is an intermediate: it is recorded with track() as
+    # soon as it exists and removed by release() once the next stage no
+    # longer needs it. The on.exit() handler covers the error path.
+    protected_files <- .getFBMFiles(ss)
+    temp_files <- character(0)
+
+    track <- function(x) {
+      temp_files <<- c(temp_files, .getFBMFiles(x))
+      invisible(x)
+    }
+
+    release <- function(retained = NULL) {
+      gc()
+      .removeTempFBMFiles(
+        temp_files, protected_files, .getFBMFiles(retained)
+      )
+    }
+
+    on.exit(release(), add = TRUE)
+  }
+
   # Combine event-specific covariance components
   if (has_del && has_dup) {
 
@@ -1745,7 +1533,9 @@
     )
 
     # Same ordering as .phiDELDUP(): DEL, then DUP
-    if (inherits(phi$HAHA, "FBM")) {
+    if (use_fbm) {
+
+      track(phi)
 
       HAX <- rbind(
         ss$DEL$HAX[, , drop = FALSE],
@@ -1778,13 +1568,17 @@
 
   grid <- if (has_del) ss$DEL$grid else ss$DUP$grid
 
-  if (inherits(phi$HAHA, "FBM")) {
+  if (use_fbm) {
 
-    # Chunked covariate adjustment
-    phi <- .adjustWorkerCov.FBM(phi, HAX, HBX)
+    # Chunked covariate adjustment; the unadjusted combined blocks, if
+    # any, are no longer needed afterwards
+    phi <- track(.adjustWorkerCov.FBM(phi, HAX, HBX))
+    release(retained = phi)
 
     # Assemble and length-weight covariance matrix
-    Phi <- .combineBlocksWorkerFBM(phi, grid)
+    Phi <- track(.combineBlocks(phi, grid))
+    rm(phi)
+    release(retained = Phi)
 
   } else {
 
@@ -1803,6 +1597,12 @@
   }
 
   ee_worker <- .eigen(Phi)
+
+  rm(Phi)
+
+  if (use_fbm) {
+    release()
+  }
 
   .getPValues(
     q = ts,

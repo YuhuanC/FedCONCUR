@@ -102,8 +102,37 @@
     stop("`CNV$BP2 must contain non-negative integers", call. = FALSE)
   }
   
-  if (any(CNV$BP1 > CNV$BP2)) {
-    stop("`CNV$BP2 must be great than CNV$BP1 for all records", call. = FALSE)
+  # every record must span at least one unit of the coordinate system
+  if (any(CNV$BP1 >= CNV$BP2)) {
+    stop("`CNV$BP2` must be greater than `CNV$BP1` for all records",
+         call. = FALSE)
+  }
+
+  # records of the same subject on the same chromosome must not overlap;
+  # after sorting by BP1 it suffices to compare each record with the one
+  # before it
+  n <- nrow(CNV)
+  if (n > 1L) {
+    ord <- order(CNV$ID, CNV$CHR, CNV$BP1)
+    id  <- CNV$ID[ord]
+    chr <- CNV$CHR[ord]
+    bp1 <- CNV$BP1[ord]
+    bp2 <- CNV$BP2[ord]
+
+    same_subject <- id[-1L] == id[-n] & chr[-1L] == chr[-n]
+    overlaps <- same_subject & bp1[-1L] < bp2[-n]
+
+    if (any(overlaps)) {
+      offending <- unique(paste0(id[-1L][overlaps],
+                                 " (CHR ", chr[-1L][overlaps], ")"))
+      if (length(offending) > 5L) {
+        offending <- c(offending[1:5],
+                       paste0("and ", length(offending) - 5L, " more"))
+      }
+      stop("CNV records for the same subject and chromosome must not ",
+           "overlap. Offending subject(s): ",
+           paste(offending, collapse = ", "), call. = FALSE)
+    }
   }
   
   if (!is.vector(CNV$TYPE, mode = "integer") ||

@@ -436,7 +436,7 @@ test_that(".computeCov.Matrix works", {
 
   actual <- .computeCov.Matrix(y_cont, X, xtx_cont, phi.hat.cont, M, HA, HB)
   expected_cont2 <- list("HAHA" = expected_cont$HAHA[3:4,3:4],
-                         "HAHB" = as(as(expected_cont$HAHB[3:4,3:4], "generalMatrix"), "diagonalMatrix"),
+                         "HAHB" = as(as(expected_cont$HAHB[3:4,3:4], "generalMatrix"), "CsparseMatrix"),
                          "HBHB" = expected_cont$HBHB[3:4,3:4],
                          "HAX" = expected_cont$HAX[3:4,],
                          "HBX" = expected_cont$HBX[3:4,])
@@ -533,7 +533,7 @@ test_that(".computeCov.Matrix works", {
 
   actual <- .computeCov.Matrix(y_bin, X, xtx_bin, phi.hat.bin, M, HA, HB)
   expected_bin2 <- list("HAHA" = expected_bin$HAHA[3:4,3:4],
-                        "HAHB" = as(as(expected_bin$HAHB[3:4,3:4], "generalMatrix"), "diagonalMatrix"),
+                        "HAHB" = as(as(expected_bin$HAHB[3:4,3:4], "generalMatrix"), "CsparseMatrix"),
                         "HBHB" = expected_bin$HBHB[3:4,3:4],
                         "HAX" = expected_bin$HAX[3:4,],
                         "HBX" = expected_bin$HBX[3:4,])
