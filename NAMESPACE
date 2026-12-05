@@ -14,11 +14,7 @@ importFrom(Matrix,
   Matrix,
   sparseMatrix
 )
-importFrom(RSpectra,eigs_sym)
-importFrom(bigalgebra,dgeev)
-importFrom(bigmemory,big.matrix)
 importFrom(methods,as)
-importFrom(rlang,"%||%")
 importFrom(stats,
   fitted.values,
   glm,

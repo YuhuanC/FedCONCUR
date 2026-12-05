@@ -41,144 +41,165 @@
 
 }
 
-# Switch for small Matrix or big memory
+#' Eigenvalues of the covariance matrix
+#'
 #' @noRd
 .eigen <- function(phi, ...) {
   UseMethod(".eigen", phi)
 }
 
-#' Obtain eigenvalues for Matrix Phi
+#' Eigenvalues of a dense matrix
 #'
 #' @noRd
-#' @param phi A Matrix. The assembled var-covariance Matrix.
-#' @param .force_method Internal: force "base" or "rspectra" for testing only.
+#' @param phi A matrix. The covariance.
+#' @param .force_method Internal: "lowrank" (default) or "base", for tests.
+#' @param block.size An integer. Columns per pivoted Cholesky step.
 #'
-#' @return A vector. Eigenvalues
-#'
-#' @importFrom rlang %||%
-#' @importFrom RSpectra eigs_sym
+#' @return A numeric vector. The nonzero eigenvalues ("lowrank") or all
+#'   eigenvalues ("base"), decreasing.
 #' @keywords internal
-.eigen.Matrix <- function(phi, .force_method = NULL, ...) {
+.eigen.matrix <- function(
+    phi,
+    .force_method = c("lowrank", "base"),
+    block.size = 64L,
+    ...) {
 
-  # Decide which method to use
-  method <- .force_method %||% if (nrow(phi) < 9000L) "base" else "rspectra"
+  method <- match.arg(.force_method)
 
   if (method == "base") {
-    ee_values <- tryCatch(
-      eigen(
-        phi,
-        symmetric = TRUE,
-        only.values = TRUE
-      )$values,
+    return(tryCatch(
+      eigen(phi, symmetric = TRUE, only.values = TRUE)$values,
       error = function(e) {
         stop("unable to obtain eigenvalues\n\t", e$message, call. = FALSE)
       }
-    )
-  } else if (method == "rspectra") {
-
-    n <- nrow(phi)
-    k <- min(500L, n - 1L)
-
-    repeat {
-
-      ee_values <- tryCatch(
-        eigs_sym(phi, k = k, opts = list(retvec = FALSE))$values,
-        error = function(e) {
-          stop("unable to obtain eigenvalues using RSpectra\n\t",
-               e$message, call. = FALSE)
-        }
-      )
-
-      # eigs_sym() returns the k largest in magnitude; once one of them is
-      # numerically zero, everything not returned is zero as well
-      if (any(abs(ee_values) <= .eigenCutoff(ee_values))) {
-        break
-      }
-
-      if (k >= n - 1L) {
-        warning(
-          "Unable to truncate the eigenvalue spectrum; ",
-          "falling back to full eigendecomposition."
-        )
-
-        ee_values <- tryCatch(
-          eigen(
-            phi,
-            symmetric = TRUE,
-            only.values = TRUE
-          )$values,
-          error = function(e) {
-            stop("unable to obtain eigenvalues\n\t", e$message, call. = FALSE)
-          }
-        )
-        break
-      }
-
-      k <- min(n - 1L, k + 500L)
-    }
-
-  } else {
-    stop("Unknown method: ", method)
+    ))
   }
 
-  ee_values
+  .lowRankEigen(
+    d = diag(phi),
+    get_cols = function(idx) phi[, idx, drop = FALSE],
+    block.size = block.size
+  )
 }
 
-
-#' Obtain eigenvalues for FBM Object Phi
+#' Eigenvalues of a Matrix object
 #'
 #' @noRd
-#' @param phi An phi FBM object.
+#' @keywords internal
+.eigen.Matrix <- function(phi, ...) {
+  .eigen.matrix(as.matrix(phi), ...)
+}
+
+#' Eigenvalues of an FBM
 #'
-#' @return A vector. Eigenvalues
+#' @noRd
+#' @param phi An FBM. The covariance.
+#' @param block.size An integer. Columns read per pivoted Cholesky step.
+#'
+#' @return A numeric vector. The nonzero eigenvalues, decreasing.
 #'
 #' @import bigstatsr
-#' @importFrom bigalgebra dgeev
-#' @importFrom bigmemory big.matrix
 #' @keywords internal
+.eigen.FBM <- function(phi, block.size = 64L, ...) {
 
-.eigen.FBM <- function(phi, ...) {
+  .lowRankEigen(
+    d = .diagFBM(phi),
+    get_cols = function(idx) phi[, idx, drop = FALSE],
+    block.size = block.size
+  )
+}
 
-  phi <- phi$bm()
+#' Nonzero eigenvalues of a PSD matrix by blocked pivoted Cholesky
+#'
+#' Factors \eqn{\Phi = L L^T} greedily from the diagonal and column reads,
+#' stopping when every residual diagonal entry is at or below
+#' \code{.eigenCutoff()}, and returns the eigenvalues of \eqn{L^T L}.
+#'
+#' @noRd
+#' @param d A numeric vector. The diagonal of \eqn{\Phi}.
+#' @param get_cols A function. Returns the requested columns of \eqn{\Phi}
+#'   as a dense matrix.
+#' @param block.size An integer. Columns per step.
+#'
+#' @return A numeric vector. The nonzero eigenvalues, decreasing; length
+#'   zero if \eqn{\Phi} is numerically zero.
+#' @keywords internal
+.lowRankEigen <- function(d, get_cols, block.size = 64L) {
 
-  n <- nrow(phi)
+  n <- length(d)
+  cutoff <- .eigenCutoff(d)
 
-  wr <- matrix(0.0, nrow = n, ncol = 1L)
-  wi <- matrix(0.0, nrow = n, ncol = 1L)
-  vl <- big.matrix(1L, n, type = "double", init = 0.0)
-  work <- big.matrix(1L, n, type = "double", init = 0.0)
-  tryCatch(
-    dgeev(JOBVL = "N", JOBVR = "N",
-          N = n, A = phi,
-          WR = wr, WI = wi,
-          VL = vl, LDVL = 1, LDVR = 1,
-          WORK = work, LWORK = -1),
-    error = function(e) {
-      stop("unable to determine size of work matrix for eigen decomposition\n\t",
-           e$message, call. = FALSE)
-    })
-  lwork <- work[1L, 1L]
+  if (any(d < -cutoff)) {
+    warning("Negative diagonal detected in the covariance matrix.")
+  }
+  d[d < 0] <- 0
 
-  work <- big.matrix(1L, lwork, type = "double", init = 0.0)
-  tryCatch(
-    dgeev(JOBVL = "N", JOBVR = "N",
-          N = n, A = phi,
-          WR = wr, WI = wi,
-          VL = vl, LDVL = 1, LDVR = 1,
-          WORK = work, LWORK = lwork),
-    error = function(e) {
-      stop("unable to complete eigen decomposition\n\t",
-           e$message, call. = FALSE)
-    })
+  blocks <- list()
+  negative <- FALSE
 
-  if (any(abs(wi) > 1e-8)) {
-    warning(
-      "Non-negligible imaginary components detected ",
-      "during eigendecomposition."
-    )
+  repeat {
+
+    active <- which(d > cutoff)
+    if (length(active) == 0L) break
+
+    # pivots: the largest residual diagonal entries
+    P <- active[order(d[active], decreasing = TRUE)]
+    P <- P[seq_len(min(block.size, length(P)))]
+
+    # residual columns
+    C <- get_cols(P)
+    if (!is.matrix(C)) C <- as.matrix(C)
+    for (Lk in blocks) {
+      C <- C - Lk %*% t(Lk[P, , drop = FALSE])
+    }
+
+    S <- C[P, , drop = FALSE]
+    S <- (S + t(S)) / 2
+
+    R <- suppressWarnings(chol(S, pivot = TRUE, tol = cutoff))
+    rk <- attr(R, "rank")
+
+    if (rk > 0L) {
+      piv <- attr(R, "pivot")[seq_len(rk)]
+      R11 <- R[seq_len(rk), seq_len(rk), drop = FALSE]
+
+      # L_k = C[, piv] R11^{-1}
+      Lk <- t(backsolve(R11, t(C[, piv, drop = FALSE]), transpose = TRUE))
+
+      d <- d - rowSums(Lk * Lk)
+      blocks[[length(blocks) + 1L]] <- Lk
+    }
+
+    if (any(d < -cutoff)) negative <- TRUE
+
+    d[P] <- 0
+    d[d < 0] <- 0
   }
 
-  drop(wr)
+  if (negative) {
+    warning("Negative eigenvalues detected in the covariance matrix.")
+  }
+
+  if (length(blocks) == 0L) return(numeric(0))
+
+  # Gram matrix L'L, block by block
+  widths <- vapply(blocks, ncol, integer(1L))
+  ends <- cumsum(widths)
+  starts <- ends - widths + 1L
+  r <- ends[length(ends)]
+
+  G <- matrix(0, r, r)
+  for (i in seq_along(blocks)) {
+    ri <- starts[i]:ends[i]
+    for (j in i:length(blocks)) {
+      rj <- starts[j]:ends[j]
+      Gij <- crossprod(blocks[[i]], blocks[[j]])
+      G[ri, rj] <- Gij
+      if (j > i) G[rj, ri] <- t(Gij)
+    }
+  }
+
+  eigen(G, symmetric = TRUE, only.values = TRUE)$values
 }
 
 #' Cutoff below which an eigenvalue is treated as zero
@@ -222,8 +243,10 @@
   stopifnot(
     "`q` must be a numeric vector" = !missing(q) && .isNumericVector(q),
     "`lambda` must be a numeric vector" = !missing(lambda) &&
-      .isNumericVector(lambda)
+      is.numeric(lambda) && is.vector(lambda, mode = "numeric")
   )
+
+  if (length(lambda) == 0L) stop("all eigenvalues are 0", call. = FALSE)
 
   cutoff <- .eigenCutoff(lambda)
 

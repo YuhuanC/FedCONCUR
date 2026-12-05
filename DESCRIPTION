@@ -29,18 +29,14 @@ Collate:
     'Align.R'
     'Phi.R'
     'Sum.R'
+    'Meta.R'
     'helpful_tests.R'
     'Worker.R'
-    'Meta.R'
     'data.R'
 Imports:
     CompQuadForm,
-    RSpectra,
-    bigalgebra,
-    bigmemory,
     bigstatsr,
     Matrix,
-    rlang,
     methods
 Depends: 
     R (>= 2.10)

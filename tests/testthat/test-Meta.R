@@ -392,160 +392,166 @@ test_that(".computeTSMeta sums scores before squaring", {
   expect_equal(actual$meta$TS, 0)
 })
 
-test_that(".eigen.Matrix works with base method", {
+# ---- eigendecomposition -----------------------------------------------------
+
+ref_eigen <- function(m) {
+  eigen(as.matrix(m), symmetric = TRUE, only.values = TRUE)$values
+}
+
+nonzero_eigen <- function(lambda) {
+  lambda[abs(lambda) > .eigenCutoff(lambda)]
+}
+
+test_that(".eigen base method returns the full dense spectrum", {
 
   expected <- c(10, 5, 2, 1, 0)
 
-  Phi <- Matrix::Diagonal(
-    x = expected
-  )
-
-  actual <- .eigen.Matrix(
-    Phi,
-    .force_method = "base"
-  )
+  actual <- .eigen(diag(expected), .force_method = "base")
 
   expect_true(is.numeric(actual))
+  expect_length(actual, 5L)
+  expect_equal(sort(actual, decreasing = TRUE), expected, tolerance = 1e-10)
 
+  # Matrix objects take the same route
   expect_equal(
-    sort(actual, decreasing = TRUE),
+    sort(.eigen(Matrix::Diagonal(x = expected), .force_method = "base"),
+         decreasing = TRUE),
     expected,
     tolerance = 1e-10
   )
 })
 
-test_that(".eigen.Matrix handles non-diagonal covariance matrices", {
+test_that(".eigen returns exactly the nonzero eigenvalues on every backend", {
+
+  skip_if_not_installed("bigstatsr")
 
   withr::with_seed(12345, {
-
     G <- matrix(rnorm(25L * 10L), 25L, 10L)
-
-    Phi <- Matrix::Matrix(
-      tcrossprod(G),
-      sparse = TRUE
-    )
   })
 
-  expected <- eigen(
-    as.matrix(Phi),
-    symmetric = TRUE,
-    only.values = TRUE
-  )$values
+  Phi <- tcrossprod(G)                    # dimension 25, rank 10
+  expected <- nonzero_eigen(ref_eigen(Phi))
+  expect_length(expected, 10L)
 
-  actual <- .eigen.Matrix(
-    Phi,
-    .force_method = "base"
-  )
-
-  expect_equal(
-    sort(actual, decreasing = TRUE),
-    sort(expected, decreasing = TRUE),
-    tolerance = 1e-10
-  )
-
-  expect_true(all(actual >= -1e-8))
+  for (phi in list(Phi,
+                   Matrix::Matrix(Phi, sparse = TRUE),
+                   bigstatsr::as_FBM(Phi))) {
+    actual <- .eigen(phi)
+    expect_length(actual, 10L)
+    expect_equal(actual, expected, tolerance = 1e-10)
+    expect_true(all(diff(actual) <= 0))
+  }
 })
 
-test_that(".eigen.Matrix works with RSpectra method", {
+test_that(".eigen matches the dense solver on a rank-40 covariance of dimension 1500", {
 
-  skip_if_not_installed("RSpectra")
+  skip_if_not_installed("bigstatsr")
 
-  n <- 1200L
+  withr::with_seed(2024, {
+    G <- matrix(rnorm(1500L * 40L), 1500L, 40L)
+  })
 
-  expected <- seq(10, 1, length.out = 20L)
+  Phi <- tcrossprod(G)
+  expected <- nonzero_eigen(ref_eigen(Phi))
+  expect_length(expected, 40L)
 
-  Phi <- Matrix::sparseMatrix(
-    i = seq_len(20L),
-    j = seq_len(20L),
-    x = expected,
-    dims = c(n, n)
-  )
+  actual <- .eigen(Phi)
+  expect_length(actual, 40L)
+  expect_equal(actual, expected, tolerance = 1e-9)
 
-  actual <- .eigen.Matrix(
-    Phi,
-    .force_method = "rspectra"
-  )
-
-  actual <- actual[abs(actual) >= 1e-8]
-
-  expect_equal(
-    sort(actual, decreasing = TRUE),
-    expected,
-    tolerance = 1e-6
-  )
+  actual_fbm <- .eigen(bigstatsr::as_FBM(Phi))
+  expect_equal(actual_fbm, actual, tolerance = 1e-12)
 })
 
-test_that(".eigen.Matrix rejects unknown methods", {
+test_that(".eigen recovers a spectrum spanning nine orders of magnitude", {
 
-  Phi <- Matrix::Diagonal(3L)
+  skip_if_not_installed("bigstatsr")
+
+  # base-pair weighted covariances have eigenvalues from 1e7 down to the
+  # noise floor; every one above the cutoff must come back
+  n <- 400L
+  lambda <- 10^seq(7, -2, length.out = 40L)
+
+  withr::with_seed(7, {
+    U <- qr.Q(qr(matrix(rnorm(n * 40L), n, 40L)))
+  })
+
+  Phi <- U %*% (lambda * t(U))
+  Phi <- (Phi + t(Phi)) / 2
+
+  actual <- .eigen(Phi)
+  expect_length(actual, 40L)
+
+  # relative accuracy on each eigenvalue, absolute accuracy on the scale
+  # of the largest
+  expect_lt(max(abs(actual - lambda) / lambda), 1e-4)
+  expect_lt(max(abs(actual - lambda)) / max(lambda), 1e-12)
+
+  expect_equal(.eigen(bigstatsr::as_FBM(Phi)), actual, tolerance = 1e-12)
+})
+
+test_that(".eigen handles a full-rank covariance", {
+
+  withr::with_seed(31, {
+    A <- matrix(rnorm(120L * 120L), 120L, 120L)
+  })
+
+  Phi <- tcrossprod(A)
+
+  actual <- .eigen(Phi)
+  expect_length(actual, 120L)
+  expect_equal(actual, ref_eigen(Phi), tolerance = 1e-8)
+})
+
+test_that(".eigen does not depend on the block size", {
+
+  withr::with_seed(5, {
+    G <- matrix(rnorm(200L * 30L), 200L, 30L)
+  })
+
+  Phi <- tcrossprod(G)
+  expected <- .eigen(Phi, block.size = 64L)
+
+  for (b in c(1L, 7L, 30L, 200L)) {
+    expect_equal(.eigen(Phi, block.size = b), expected, tolerance = 1e-10)
+  }
+})
+
+test_that(".eigen handles zero and one-dimensional covariances", {
+
+  skip_if_not_installed("bigstatsr")
+
+  expect_identical(.eigen(matrix(0, 3L, 3L)), numeric(0))
+  expect_identical(.eigen(Matrix::Matrix(0, 3L, 3L)), numeric(0))
 
   expect_error(
-    .eigen.Matrix(
-      Phi,
-      .force_method = "invalid"
-    ),
-    "Unknown method"
+    .getPValues(q = 1, lambda = .eigen(matrix(0, 3L, 3L)), method = "meta"),
+    "all eigenvalues are 0"
   )
+
+  expect_equal(.eigen(matrix(5, 1L, 1L)), 5)
+  expect_equal(.eigen(Matrix::Matrix(5, 1L, 1L)), 5)
+  expect_equal(.eigen(bigstatsr::as_FBM(matrix(5, 1L, 1L))), 5, tolerance = 1e-12)
 })
 
-test_that(".eigen.FBM works", {
+test_that(".eigen warns when the covariance is not positive semi-definite", {
 
-  skip_if_not_installed("bigstatsr")
+  Phi <- diag(c(5, 3, 1))
+  Phi[1L, 1L] <- -1
 
-  withr::with_seed(12345, {
+  expect_warning(.eigen(Phi), "Negative diagonal")
 
-    G <- matrix(rnorm(25L * 10L), 25L, 10L)
+  # positive diagonal, eigenvalues 3 and -1
+  Phi <- matrix(c(1, 2, 2, 1), 2L, 2L)
 
-    Phi <- tcrossprod(G)
-  })
-
-  expected <- eigen(
-    Phi,
-    symmetric = TRUE,
-    only.values = TRUE
-  )$values
-
-  Phi_fbm <- bigstatsr::as_FBM(Phi)
-
-  actual <- .eigen.FBM(Phi_fbm)
-
-  expect_true(is.numeric(actual))
-
-  expect_equal(
-    length(actual),
-    nrow(Phi)
-  )
-
-  expect_equal(
-    sort(actual, decreasing = TRUE),
-    sort(expected, decreasing = TRUE),
-    tolerance = 1e-6
-  )
-
-  expect_true(all(actual >= -1e-8))
+  expect_warning(actual <- .eigen(Phi), "Negative eigenvalues")
 })
 
-test_that("eigenvalue decomposition handles one-dimensional matrices", {
+test_that(".eigen rejects unknown methods", {
 
-  skip_if_not_installed("bigstatsr")
-
-  Phi <- Matrix::Matrix(
-    5, nrow = 1L, ncol = 1L
-  )
-
-  expect_equal(
-    .eigen.Matrix(Phi),
-    5
-  )
-
-  Phi_fbm <- bigstatsr::as_FBM(
-    matrix(5, 1L, 1L)
-  )
-
-  expect_equal(
-    .eigen.FBM(Phi_fbm),
-    5,
-    tolerance = 1e-8
+  expect_error(
+    .eigen(diag(3L), .force_method = "invalid"),
+    "should be one of"
   )
 })
 
@@ -553,26 +559,12 @@ test_that(".eigen selects the appropriate backend", {
 
   skip_if_not_installed("bigstatsr")
 
-  Phi <- Matrix::Diagonal(
-    x = c(5, 3, 1)
-  )
-
   expected <- c(5, 3, 1)
 
-  expect_equal(
-    sort(.eigen(Phi), decreasing = TRUE),
-    expected
-  )
-
-  Phi_fbm <- bigstatsr::as_FBM(
-    as.matrix(Phi)
-  )
-
-  expect_equal(
-    sort(.eigen(Phi_fbm), decreasing = TRUE),
-    expected,
-    tolerance = 1e-6
-  )
+  expect_equal(.eigen(diag(expected)), expected)
+  expect_equal(.eigen(Matrix::Diagonal(x = expected)), expected)
+  expect_equal(.eigen(bigstatsr::as_FBM(diag(expected))), expected,
+               tolerance = 1e-12)
 })
 
 test_that(".getPValues works", {
@@ -1604,43 +1596,4 @@ test_that("FedCONCUR reports its method when the p-value solver fails", {
     FedCONCUR(s1$chr1, s2$chr1),
     "davies in meta.*simulated solver failure"
   )
-})
-
-test_that(".eigen.Matrix RSpectra path stops once the spectrum is exhausted", {
-
-  skip_if_not_installed("RSpectra")
-
-  # rank 20 matrix on a base-pair weighted scale: the first call with
-  # k = 500 must already contain numerically zero eigenvalues, so no
-  # fallback warning may be raised
-  n <- 1200L
-  expected <- seq(6e6, 1e6, length.out = 20L)
-  Phi <- Matrix::sparseMatrix(
-    i = seq_len(20L), j = seq_len(20L), x = expected, dims = c(n, n)
-  )
-
-  expect_no_warning(
-    actual <- .eigen.Matrix(Phi, .force_method = "rspectra")
-  )
-
-  actual <- actual[abs(actual) > .eigenCutoff(actual)]
-
-  expect_equal(sort(actual, decreasing = TRUE), expected, tolerance = 1e-6)
-})
-
-test_that(".eigen.Matrix RSpectra path falls back on a full-rank matrix", {
-
-  skip_if_not_installed("RSpectra")
-
-  n <- 600L
-  Phi <- Matrix::sparseMatrix(
-    i = seq_len(n), j = seq_len(n), x = as.numeric(seq_len(n)), dims = c(n, n)
-  )
-
-  expect_warning(
-    actual <- .eigen.Matrix(Phi, .force_method = "rspectra"),
-    "falling back to full eigendecomposition"
-  )
-
-  expect_equal(sort(actual, decreasing = TRUE), rev(seq_len(n)), tolerance = 1e-8)
 })

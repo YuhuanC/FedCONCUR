@@ -425,3 +425,23 @@
   }
 }
 
+#' Diagonal of an FBM, read in blocks
+#'
+#' @noRd
+#' @param x An FBM.
+#' @param block.size An integer. Rows per read.
+#'
+#' @return A numeric vector.
+#' @keywords internal
+.diagFBM <- function(x, block.size = 100L) {
+
+  N <- nrow(x)
+  d <- numeric(N)
+
+  for (j0 in seq.int(1L, N, by = block.size)) {
+    ind <- j0:min(j0 + block.size - 1L, N)
+    d[ind] <- diag(x[ind, ind, drop = FALSE])
+  }
+
+  d
+}
