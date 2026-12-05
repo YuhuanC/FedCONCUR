@@ -486,27 +486,26 @@ test_that(".combineBlocksSmall removes zero coordinates correctly", {
   expect_equal(dim(actual), c(2L, 2L))
 })
 
-test_that(".combineBlocksSmall retains cross-block active coordinates", {
+test_that(".combineBlocksSmall active set matches the full-support rule on covariance blocks", {
 
-  grid <- c(100, 150, 250, 400)
+  # coordinates 2 and 4 carry no group-A events, 1 and 3 no group-B events
+  grid <- c(100, 150, 250, 400, 600)
 
   L <- length(grid) - 1L
 
-  zero <- Matrix::Matrix(
-    0, L, L, sparse = TRUE
-  )
+  withr::with_seed(7, {
+    HA <- matrix(rnorm(6L * L), 6L, L)
+    HB <- matrix(rnorm(6L * L), 6L, L)
+    v <- runif(6L)
+  })
+
+  HA[, c(2L, 4L)] <- 0
+  HB[, c(1L, 3L)] <- 0
 
   blocks <- list(
-    HAHA = zero,
-
-    HAHB = Matrix::sparseMatrix(
-      i = 1L,
-      j = 3L,
-      x = 2,
-      dims = c(L, L)
-    ),
-
-    HBHB = zero
+    HAHA = Matrix::Matrix(crossprod(HA, HA * v), sparse = TRUE),
+    HAHB = Matrix::Matrix(crossprod(HA, HB * v), sparse = TRUE),
+    HBHB = Matrix::Matrix(crossprod(HB, HB * v), sparse = TRUE)
   )
 
   expected <- reference_meta_phi(
@@ -517,13 +516,15 @@ test_that(".combineBlocksSmall retains cross-block active coordinates", {
     blocks, grid
   )
 
+  expect_true(is.matrix(actual))
+
   expect_equal(
-    as.matrix(actual),
+    actual,
     expected,
     tolerance = 1e-10
   )
 
-  expect_equal(dim(actual), c(2L, 2L))
+  expect_equal(dim(actual), c(4L, 4L))
 })
 
 test_that(".combineBlocksSmall handles an inactive A or B block", {
@@ -675,12 +676,6 @@ test_that(".combineBlocksBig removes zero coordinates correctly", {
       HAHA = AA,
       HAHB = AB,
       HBHB = BB
-    ),
-
-    cross_only = list(
-      HAHA = zero,
-      HAHB = AB,
-      HBHB = zero
     ),
 
     A_only = list(
@@ -863,7 +858,7 @@ test_that(".combineBlocks selects Matrix backend", {
       blocks, grid
     )
 
-    expect_true(inherits(actual, "Matrix"))
+    expect_true(is.matrix(actual))
 
     expect_equal(
       as.matrix(actual),

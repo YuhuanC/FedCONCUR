@@ -8,85 +8,96 @@
 #'   HAHA, HAHB, and HBHB.
 #' @param grid A numeric vector of federated fragment boundaries.
 #'
-#' @return A sparse covariance matrix.
+#' @return A dense base matrix: the length-weighted covariance of the
+#'   active coordinates, ordered group A then group B.
 #'
-#' @import Matrix
 #' @noRd
 #' @keywords internal
 .combineBlocksSmall <- function(blocks, grid) {
 
   L <- length(grid) - 1L
-  n_events <- nrow(blocks$HAHA) / L
+  N <- nrow(blocks$HAHA)
+  n_events <- N / L
 
   stopifnot(n_events %in% c(1L, 2L))
 
-  # Fragment-length weights
+  # dense from here on
+  AA <- as.matrix(blocks$HAHA)
+  AB <- as.matrix(blocks$HAHB)
+  BB <- as.matrix(blocks$HBHB)
+
+  # fragment-length weights; the zero threshold applies after weighting
   sG_H <- sqrt(rep(diff(grid), times = n_events))
 
-  W <- Matrix::Diagonal(x = sG_H)
+  idx_A <- which(.activeCoordinates(diag(AA) * sG_H^2))
+  idx_B <- which(.activeCoordinates(diag(BB) * sG_H^2))
 
-  # Apply length weighting
-  for (block in c("HAHA", "HAHB", "HBHB")) {
+  n_A <- length(idx_A)
+  n_B <- length(idx_B)
 
-    blocks[[block]] <- W %*% blocks[[block]] %*% W
-  }
-
-  # Identify active rows and columns
-  tol <- 1e-15
-
-  nonzeros <- list()
-
-  nonzeros$HAHA <-
-    Matrix::colSums(abs(blocks$HAHA) > tol) > 0L
-
-  nonzeros$HAHB <-
-    Matrix::colSums(abs(blocks$HAHB) > tol) > 0L
-
-  nonzeros$HBHA <-
-    Matrix::rowSums(abs(blocks$HAHB) > tol) > 0L
-
-  nonzeros$HBHB <-
-    Matrix::colSums(abs(blocks$HBHB) > tol) > 0L
-
-  cols_non_zero_left <-
-    nonzeros$HAHA | nonzeros$HBHA
-
-  cols_non_zero_right <-
-    nonzeros$HAHB | nonzeros$HBHB
-
-  if (!any(cols_non_zero_left) &&
-      !any(cols_non_zero_right)) {
-
+  if (n_A + n_B == 0L) {
     stop("All covariance components are numerically zero.",
          call. = FALSE)
   }
 
-  # Extract active covariance components
-  AA <- blocks$HAHA[
-    cols_non_zero_left,
-    cols_non_zero_left,
-    drop = FALSE
-  ]
+  rows_A <- seq_len(n_A)
+  rows_B <- n_A + seq_len(n_B)
 
-  AB <- blocks$HAHB[
-    cols_non_zero_left,
-    cols_non_zero_right,
-    drop = FALSE
-  ]
+  phi <- matrix(0.0, n_A + n_B, n_A + n_B)
 
-  BB <- blocks$HBHB[
-    cols_non_zero_right,
-    cols_non_zero_right,
-    drop = FALSE
-  ]
+  phi[rows_A, rows_A] <- AA[idx_A, idx_A, drop = FALSE]
+  phi[rows_B, rows_B] <- BB[idx_B, idx_B, drop = FALSE]
 
-  # Construct the final covariance matrix
-  phi <- rbind(
-    cbind(AA, AB),
-    cbind(Matrix::t(AB), BB)
-  )
+  if (n_A > 0L && n_B > 0L) {
+    AB <- AB[idx_A, idx_B, drop = FALSE]
+    phi[rows_A, rows_B] <- AB
+    phi[rows_B, rows_A] <- t(AB)
+  }
+
+  # W Phi W in column blocks
+  w <- c(sG_H[idx_A], sG_H[idx_B])
+  n <- length(w)
+
+  for (j0 in seq.int(1L, n, by = 1000L)) {
+    ind <- j0:min(j0 + 999L, n)
+    phi[, ind] <- phi[, ind, drop = FALSE] * tcrossprod(w, w[ind])
+  }
 
   phi
+}
+
+#' Active coordinates of a PSD block from its diagonal
+#'
+#' @param d A numeric vector. The length-weighted diagonal.
+#' @param tol A numeric. Entries at or below it are zero.
+#'
+#' @return A logical vector.
+#'
+#' @noRd
+#' @keywords internal
+.activeCoordinates <- function(d, tol = 1e-15) {
+  abs(d) > tol
+}
+
+#' Diagonal of an FBM, read in blocks
+#'
+#' @noRd
+#' @param x An FBM.
+#' @param block.size An integer. Rows per read.
+#'
+#' @return A numeric vector.
+#' @keywords internal
+.diagFBM <- function(x, block.size = 100L) {
+
+  N <- nrow(x)
+  d <- numeric(N)
+
+  for (j0 in seq.int(1L, N, by = block.size)) {
+    ind <- j0:min(j0 + block.size - 1L, N)
+    d[ind] <- diag(x[ind, ind, drop = FALSE])
+  }
+
+  d
 }
 
 #' Apply fragment-length weights and combine covariance FBMs
@@ -117,37 +128,13 @@
 
   sG_H <- sqrt(rep(diff(grid), times = n_events))
 
-  tol <- 1e-15
-
-  # Identify active dimensions
-  active_A <- rep(FALSE, N)
-  active_B <- rep(FALSE, N)
-
-  for (j0 in seq.int(1L, N, by = block.size)) {
-
-    j1 <- min(j0 + block.size - 1L, N)
-    ind <- j0:j1
-
-    # Fragment-length weights for the current block
-    weight <- tcrossprod(sG_H, sG_H[ind])
-
-    AA <- blocks$HAHA[, ind, drop = FALSE] * weight
-    AB <- blocks$HAHB[, ind, drop = FALSE] * weight
-    BB <- blocks$HBHB[, ind, drop = FALSE] * weight
-
-    active_A[ind] <- active_A[ind] |
-      (colSums(abs(AA) > tol) > 0L)
-
-    active_A <- active_A |
-      (rowSums(abs(AB) > tol) > 0L)
-
-    active_B[ind] <- active_B[ind] |
-      (colSums(abs(AB) > tol) > 0L) |
-      (colSums(abs(BB) > tol) > 0L)
-  }
-
-  idx_A <- which(active_A)
-  idx_B <- which(active_B)
+  # active coordinates from the length-weighted diagonals
+  idx_A <- which(.activeCoordinates(
+    .diagFBM(blocks$HAHA, block.size) * sG_H^2
+  ))
+  idx_B <- which(.activeCoordinates(
+    .diagFBM(blocks$HBHB, block.size) * sG_H^2
+  ))
 
   n_A <- length(idx_A)
   n_B <- length(idx_B)
@@ -242,7 +229,6 @@
   }
 
 }
-
 
 #' Combine deletion and duplication covariance matrices
 #'
@@ -425,23 +411,3 @@
   }
 }
 
-#' Diagonal of an FBM, read in blocks
-#'
-#' @noRd
-#' @param x An FBM.
-#' @param block.size An integer. Rows per read.
-#'
-#' @return A numeric vector.
-#' @keywords internal
-.diagFBM <- function(x, block.size = 100L) {
-
-  N <- nrow(x)
-  d <- numeric(N)
-
-  for (j0 in seq.int(1L, N, by = block.size)) {
-    ind <- j0:min(j0 + block.size - 1L, N)
-    d[ind] <- diag(x[ind, ind, drop = FALSE])
-  }
-
-  d
-}

@@ -1411,16 +1411,15 @@
   phi
 }
 
+# Covariate adjustment of the in-memory covariance blocks; returns dense matrices
 .adjustWorkerCov <- function(phi, HAX, HBX) {
 
-  phi$HAHA <- phi$HAHA -
-    Matrix::tcrossprod(HAX)
+  HAX <- as.matrix(HAX)
+  HBX <- as.matrix(HBX)
 
-  phi$HAHB <- phi$HAHB -
-    Matrix::tcrossprod(HAX, HBX)
-
-  phi$HBHB <- phi$HBHB -
-    Matrix::tcrossprod(HBX)
+  phi$HAHA <- as.matrix(phi$HAHA) - tcrossprod(HAX)
+  phi$HAHB <- as.matrix(phi$HAHB) - tcrossprod(HAX, HBX)
+  phi$HBHB <- as.matrix(phi$HBHB) - tcrossprod(HBX)
 
   phi
 }
@@ -1584,14 +1583,6 @@
 
     # Covariate adjustment
     phi <- .adjustWorkerCov(phi, HAX, HBX)
-
-    # Convert covariance blocks to compressed sparse matrices
-    for (nm in c("HAHA", "HAHB", "HBHB")) {
-      phi[[nm]] <- methods::as(
-        methods::as(phi[[nm]], "generalMatrix"),
-        "CsparseMatrix"
-      )
-    }
 
     Phi <- .combineBlocks(phi, grid)
   }

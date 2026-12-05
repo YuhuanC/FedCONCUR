@@ -29,9 +29,9 @@ Collate:
     'Align.R'
     'Phi.R'
     'Sum.R'
-    'Meta.R'
     'helpful_tests.R'
     'Worker.R'
+    'Meta.R'
     'data.R'
 Imports:
     CompQuadForm,
