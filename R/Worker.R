@@ -1603,7 +1603,7 @@
 }
 
 
-.calculate_tests_from_SS <- function(ss) {
+.calculate_tests_from_SS <- function(ss, compute_pvalue = TRUE) {
 
   do.call(
     rbind,
@@ -1632,7 +1632,11 @@
         numeric(1)
       ))
 
-      p_value <- .calc_pvalue(test_stat, chr_ss)
+      p_value <- if (compute_pvalue) {
+        .calc_pvalue(test_stat, chr_ss)
+      } else {
+        c(NA_real_, NA_real_)
+      }
 
       data.frame(
         chr = chr_name,
@@ -1712,6 +1716,13 @@
 #'   which summary statistics will be saved. Required when
 #'   \code{use.big.memory = TRUE}. When \code{NULL} (default),
 #'   in-memory results are returned without being saved to disk.
+#' @param compute_pvalue A logical indicating whether the study-level
+#'   association test p-values are computed and stored in the
+#'   \code{chr_tests} element of the \code{SS_info} attribute. The
+#'   study-level p-value is a diagnostic for this study; it is not
+#'   used by \code{\link{FedCONCUR}}. Calculating it requires an
+#'   eigendecomposition, which for large studies can be slow. Set to
+#'   \code{FALSE} to skip.
 #'
 #' @return A nested list of chromosome-specific summary statistics,
 #'   with chromosome names such as \code{chr1} and \code{chr2}.
@@ -1754,7 +1765,9 @@
 #'
 #'   The returned list also has an \code{SS_info} attribute containing
 #'   the function call, analysis parameters, analyzed chromosomes,
-#'   and chromosome-level association test results.
+#'   and chromosome-level association test results (\code{chr_tests}:
+#'   the test statistic and, when \code{compute_pvalue = TRUE}, the
+#'   Davies and Liu p-values for this study alone).
 #'
 #' @seealso \code{\link{FedCONCUR}}, \code{\link{save_res}},
 #'   \code{\link{load_chr_stats}}
@@ -1792,7 +1805,8 @@
 #' @export
 get_SS <- function(cnvData, phenoData, cutoff.dup, cutoff.del,
                    formula, covData, phenoType = c("bin", "cont"),
-                   chr = "all", use.big.memory = FALSE, save_dir = NULL) {
+                   chr = "all", use.big.memory = FALSE, save_dir = NULL,
+                   compute_pvalue = TRUE) {
 
   stopifnot(
     "`cnvData` must be a data.frame with columns 'ID', 'CHR', 'BP1', 'BP2', and 'TYPE'" =
@@ -1809,7 +1823,9 @@ get_SS <- function(cnvData, phenoData, cutoff.dup, cutoff.del,
     "`use.big.memory` must be a logical" = !missing(use.big.memory) &&
       .isLogicalVector(use.big.memory, 1L),
     "`save_dir` must be specified if using big memory" =
-      !use.big.memory || {use.big.memory &&!is.null(save_dir)}
+      !use.big.memory || {use.big.memory &&!is.null(save_dir)},
+    "`compute_pvalue` must be a logical" =
+      .isLogicalVector(compute_pvalue, 1L)
   )
 
   if (cutoff.dup < cutoff.del) {
@@ -1833,7 +1849,7 @@ get_SS <- function(cnvData, phenoData, cutoff.dup, cutoff.del,
                         use.big.memory = use.big.memory,
                         save_dir = save_dir)
 
-  chr_tests <- .calculate_tests_from_SS(res)
+  chr_tests <- .calculate_tests_from_SS(res, compute_pvalue = compute_pvalue)
 
   attr(res, "SS_info") <- list(
     call = user_call,
@@ -1844,7 +1860,8 @@ get_SS <- function(cnvData, phenoData, cutoff.dup, cutoff.del,
       phenoType = phenoType,
       chr = chr,
       use.big.memory = use.big.memory,
-      save_dir = save_dir
+      save_dir = save_dir,
+      compute_pvalue = compute_pvalue
     ),
     message = "Cutoff thresholds need to stay same across participating studies.",
     chromosomes = names(res),

@@ -14,7 +14,8 @@ get_SS(
   phenoType = c("bin", "cont"),
   chr = "all",
   use.big.memory = FALSE,
-  save_dir = NULL
+  save_dir = NULL,
+  compute_pvalue = TRUE
 )
 }
 \arguments{
@@ -51,6 +52,17 @@ The default is \code{FALSE}, which uses in-memory matrices.}
 which summary statistics will be saved. Required when
 \code{use.big.memory = TRUE}. When \code{NULL} (default),
 in-memory results are returned without being saved to disk.}
+
+\item{compute_pvalue}{A logical indicating whether the study-level
+association test p-values are computed and stored in the
+\code{chr_tests} element of the \code{SS_info} attribute. The
+study-level p-value is a diagnostic for this study alone; it is not
+used by \code{\link{FedCONCUR}}, and the summary statistics shipped
+to the coordinating center are identical either way. It requires an
+eigendecomposition of the study's own covariance matrix, which for
+large studies is the slowest step of \code{get_SS()}. Set to
+\code{FALSE} to skip it; the p-value columns are then \code{NA}.
+Default is \code{TRUE}.}
 }
 \value{
 A nested list of chromosome-specific summary statistics,
@@ -94,7 +106,9 @@ and the columns correspond to deletion fragments.
 
 The returned list also has an \code{SS_info} attribute containing
 the function call, analysis parameters, analyzed chromosomes,
-and chromosome-level association test results.
+and chromosome-level association test results (\code{chr_tests}:
+the test statistic and, when \code{compute_pvalue = TRUE}, the
+Davies and Liu p-values for this study alone).
 }
 \description{
 Generate portable summary statistics from individual-level CNV,

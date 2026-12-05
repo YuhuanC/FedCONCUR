@@ -1366,7 +1366,8 @@ test_that("get_SS works",{
       phenoType = "bin",
       chr = 1L,
       use.big.memory = FALSE,
-      save_dir = NULL
+      save_dir = NULL,
+      compute_pvalue = TRUE
     ),
     message = "Cutoff thresholds need to stay same across participating studies.",
     chromosomes = names(res_bin),
@@ -1375,6 +1376,46 @@ test_that("get_SS works",{
 
   expect_equal(get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
                       1L, FALSE, NULL), res_bin)
+
+  # the study-level p-value is optional; the shipped statistics do not change
+  with_p <- get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
+                   1L, FALSE, NULL)
+  without_p <- get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
+                      1L, FALSE, NULL, compute_pvalue = FALSE)
+
+  tests_with <- attr(with_p, "SS_info")$chr_tests
+  tests_without <- attr(without_p, "SS_info")$chr_tests
+
+  expect_true(all(is.finite(tests_with$p_value_davies)))
+  expect_true(all(is.na(tests_without$p_value_davies)))
+  expect_true(all(is.na(tests_without$p_value_lius)))
+  expect_equal(tests_without[c("chr", "test_stat")],
+               tests_with[c("chr", "test_stat")])
+  expect_false(attr(without_p, "SS_info")$parameters$compute_pvalue)
+
+  attr(with_p, "SS_info") <- NULL
+  attr(without_p, "SS_info") <- NULL
+  expect_equal(without_p, with_p)
+
+  expect_error(
+    get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
+           1L, FALSE, NULL, compute_pvalue = "no"),
+    "`compute_pvalue` must be a logical"
+  )
+
+  # with the p-value switched off the eigendecomposition is never reached
+  testthat::local_mocked_bindings(
+    .calc_pvalue = function(...) stop("p-value must not be computed")
+  )
+  expect_no_error(
+    get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
+           1L, FALSE, NULL, compute_pvalue = FALSE)
+  )
+  expect_error(
+    get_SS(test_cnv, Y, 2.3, 1.7, formula_b, covData, "bin",
+           1L, FALSE, NULL),
+    "p-value must not be computed"
+  )
   expect_error(get_SS(test_cnv, Y, 1.7, 2.3, formula_c, covData, "cont",
                       "all", FALSE, NULL), "must be greater than or equal to")
 
