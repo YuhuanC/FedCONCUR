@@ -75,21 +75,27 @@
       }
     )
   } else if (method == "rspectra") {
-    ee_values <- Inf
-    k <- min(500L, nrow(phi) - 1L)
 
-    while (all(abs(ee_values) > 1e-8)) {
+    n <- nrow(phi)
+    k <- min(500L, n - 1L)
+
+    repeat {
+
       ee_values <- tryCatch(
-        eigs_sym(phi, k=k, opts = list(retvec = FALSE))$values,
+        eigs_sym(phi, k = k, opts = list(retvec = FALSE))$values,
         error = function(e) {
-          stop("unable to obtain eigenvalues using RSpectra\n\t", e$message, call. = FALSE)
+          stop("unable to obtain eigenvalues using RSpectra\n\t",
+               e$message, call. = FALSE)
         }
       )
 
-#      if (k >= nrow(phi)) break
-      k <- min(nrow(phi), k + 500L)
+      # eigs_sym() returns the k largest in magnitude; once one of them is
+      # numerically zero, everything not returned is zero as well
+      if (any(abs(ee_values) <= .eigenCutoff(ee_values))) {
+        break
+      }
 
-      if(k == nrow(phi)){
+      if (k >= n - 1L) {
         warning(
           "Unable to truncate the eigenvalue spectrum; ",
           "falling back to full eigendecomposition."
@@ -103,11 +109,14 @@
           )$values,
           error = function(e) {
             stop("unable to obtain eigenvalues\n\t", e$message, call. = FALSE)
-            })
+          }
+        )
         break
       }
 
+      k <- min(n - 1L, k + 500L)
     }
+
   } else {
     stop("Unknown method: ", method)
   }
@@ -172,6 +181,26 @@
   drop(wr)
 }
 
+#' Cutoff below which an eigenvalue is treated as zero
+#'
+#' @noRd
+#' @param lambda A numeric vector. Eigenvalues.
+#' @param rel.tol A numeric. Tolerance relative to \code{max(abs(lambda))}.
+#' @param abs.tol A numeric. Absolute floor.
+#'
+#' @return A non-negative scalar.
+#' @keywords internal
+.eigenCutoff <- function(lambda, rel.tol = 1e-10, abs.tol = 1e-8) {
+
+  lambda <- lambda[is.finite(lambda)]
+
+  if (length(lambda) == 0L) {
+    return(abs.tol)
+  }
+
+  max(rel.tol * max(abs(lambda)), abs.tol)
+}
+
 #' Calculated Davies and Liu P-values
 #'
 #' @noRd
@@ -196,13 +225,15 @@
       .isNumericVector(lambda)
   )
 
-  if (any(lambda < -1e-8)) {
+  cutoff <- .eigenCutoff(lambda)
+
+  if (any(lambda < -cutoff)) {
     warning(
       "Negative eigenvalues detected in the covariance matrix."
     )
   }
 
-  lambda <- lambda[abs(lambda) >= 1e-8]
+  lambda <- lambda[abs(lambda) > cutoff]
 
   if (length(lambda) == 0L) stop("all eigenvalues are 0", call. = FALSE)
 
@@ -665,7 +696,8 @@ FedCONCUR <- function(...) {
 
   .getPValues(
     q = TSmeta,
-    lambda = ee_meta
+    lambda = ee_meta,
+    method = "meta"
   )
 }
 

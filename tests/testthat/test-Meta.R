@@ -1529,3 +1529,118 @@ test_that("saved and loaded summary statistics reproduce FedCONCUR results", {
     }
   }
 })
+
+test_that(".eigenCutoff scales with the spectrum and has an absolute floor", {
+
+  # base-pair weighted scale: cutoff is relative
+  expect_equal(.eigenCutoff(c(6e6, 3e6, 2e-8)), 6e-4)
+
+  # unit scale: the absolute floor applies
+  expect_equal(.eigenCutoff(c(10, 5, 1)), 1e-8)
+
+  # all-zero or empty spectra fall back to the floor
+  expect_equal(.eigenCutoff(c(0, 0)), 1e-8)
+  expect_equal(.eigenCutoff(numeric(0)), 1e-8)
+  expect_equal(.eigenCutoff(c(Inf, 1)), 1e-8)
+})
+
+test_that(".getPValues ignores solver noise on a base-pair weighted spectrum", {
+
+  q <- 2e6
+  lambda <- c(6e6, 3e6, 1e6)
+
+  expected <- .getPValues(q, lambda, method = "meta")
+
+  # plus or minus 2e-8 is what eigen() returns for exact zeros at this
+  # scale; it must neither warn nor change the result
+  expect_no_warning(
+    actual <- .getPValues(
+      q,
+      c(lambda, 2e-8, -2e-8, 5e-7),
+      method = "meta"
+    )
+  )
+
+  expect_equal(actual, expected, tolerance = 1e-10)
+})
+
+test_that(".getPValues still warns on a genuinely negative eigenvalue", {
+
+  expect_warning(
+    .getPValues(2e6, c(6e6, 3e6, -1e5), method = "meta"),
+    "Negative eigenvalues"
+  )
+})
+
+test_that(".getPValues names the method when the solver fails", {
+
+  # an NA quantile makes davies() fail inside the C routine
+  expect_error(
+    .getPValues(NA_real_, c(1, 2), method = "meta"),
+    "davies in meta"
+  )
+})
+
+test_that("FedCONCUR reports its method when the p-value solver fails", {
+
+  data(study1)
+  data(study2)
+
+  s1 <- suppressMessages(get_SS(
+    study1$cnv, study1$pheno, 2, 2, PHEB ~ SEX + X, study1$cov,
+    "bin", 1L, FALSE, NULL
+  ))
+  s2 <- suppressMessages(get_SS(
+    study2$cnv, study2$pheno, 2, 2, PHEB ~ SEX + X, study2$cov,
+    "bin", 1L, FALSE, NULL
+  ))
+
+  local_mocked_bindings(
+    davies = function(...) stop("simulated solver failure"),
+    .package = "FedCONCUR"
+  )
+
+  expect_error(
+    FedCONCUR(s1$chr1, s2$chr1),
+    "davies in meta.*simulated solver failure"
+  )
+})
+
+test_that(".eigen.Matrix RSpectra path stops once the spectrum is exhausted", {
+
+  skip_if_not_installed("RSpectra")
+
+  # rank 20 matrix on a base-pair weighted scale: the first call with
+  # k = 500 must already contain numerically zero eigenvalues, so no
+  # fallback warning may be raised
+  n <- 1200L
+  expected <- seq(6e6, 1e6, length.out = 20L)
+  Phi <- Matrix::sparseMatrix(
+    i = seq_len(20L), j = seq_len(20L), x = expected, dims = c(n, n)
+  )
+
+  expect_no_warning(
+    actual <- .eigen.Matrix(Phi, .force_method = "rspectra")
+  )
+
+  actual <- actual[abs(actual) > .eigenCutoff(actual)]
+
+  expect_equal(sort(actual, decreasing = TRUE), expected, tolerance = 1e-6)
+})
+
+test_that(".eigen.Matrix RSpectra path falls back on a full-rank matrix", {
+
+  skip_if_not_installed("RSpectra")
+
+  n <- 600L
+  Phi <- Matrix::sparseMatrix(
+    i = seq_len(n), j = seq_len(n), x = as.numeric(seq_len(n)), dims = c(n, n)
+  )
+
+  expect_warning(
+    actual <- .eigen.Matrix(Phi, .force_method = "rspectra"),
+    "falling back to full eigendecomposition"
+  )
+
+  expect_equal(sort(actual, decreasing = TRUE), rev(seq_len(n)), tolerance = 1e-8)
+})
