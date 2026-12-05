@@ -26,13 +26,11 @@ Suggests:
     withr
 Config/testthat/edition: 3
 Collate: 
-    'Align.R'
     'Assemble.R'
     'Phi.R'
-    'Sum.R'
+    'Meta.R'
     'helpful_tests.R'
     'Worker.R'
-    'Meta.R'
     'data.R'
 Imports:
     CompQuadForm,

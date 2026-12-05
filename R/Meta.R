@@ -1,46 +1,3 @@
-#' Compute the Federated Test Statistic for One CNV Event Type
-#'
-#' Aggregate aligned fragment-level score statistics across
-#' participating studies and compute the federated test statistic
-#' using the common genomic fragment lengths.
-#'
-#' @param meta.data A list containing aligned study-specific summary
-#'   statistics for a single CNV event type (DEL or DUP), together
-#'   with a \code{meta} element for storing aggregated results.
-#'   Each study-specific element must contain \code{SSA} and
-#'   \code{SSB}, the aligned score statistics for groups A and B,
-#'   respectively.
-#' @param meta.grid A numeric vector of common genomic fragment
-#'   boundaries across participating studies.
-#'
-#' @return The updated \code{meta.data} list with the federated
-#'   test statistic stored in \code{meta$TS}. Study-specific
-#'   \code{SSA} and \code{SSB} are removed after aggregation.
-#'   Other summary statistic components are retained.
-#'
-#' @include Worker.R
-#' @noRd
-.computeTSMeta <- function(meta.data, meta.grid) {
-
-  meta_obj <- which(names(meta.data) == "meta")
-  meta_hold <- meta.data$meta
-  meta.data$meta <- NULL
-
-  sum_SSA <- lapply(meta.data, "[[", "SSA") |> do.call(what = cbind)
-  sum_SSA <- rowSums(sum_SSA)
-
-  sum_SSB <- lapply(meta.data, "[[", "SSB") |> do.call(what = cbind)
-  sum_SSB <- rowSums(sum_SSB)
-
-  meta.data <- lapply(meta.data, function(x) {x$SSA <- NULL; x$SSB <- NULL; x})
-
-  meta_hold$TS <- .computeTS(sum_SSA, meta.grid) + .computeTS(sum_SSB, meta.grid)
-
-  meta.data$meta <- meta_hold
-  meta.data
-
-}
-
 #' Eigenvalues of the covariance matrix
 #'
 #' @noRd
@@ -506,30 +463,9 @@ FedCONCUR <- function(...) {
     logical(1)
   ))
 
-  protected_files <- if (use.big.memory) {
-    .getFBMFiles(meta.data)
-  } else {
-    character(0)
-  }
-
-  if (use.big.memory) {
-    meta.data <- lapply(meta.data, .convertStudyToFBM)
-  }
-
-  # Identify available event types across studies
+  # Construct a common grid from all available event types
   event_types <- c("DEL", "DUP")
 
-  available_types <- event_types[vapply(
-    event_types,
-    function(type) {
-      any(vapply(meta.data, function(study) {
-        !is.null(study[[type]])
-      }, logical(1)))
-    },
-    logical(1)
-  )]
-
-  # Construct a common grid from all available event types
   meta_grid <- sort(unique(unlist(
     lapply(meta.data, function(study) {
       types <- intersect(event_types, names(study))
@@ -537,166 +473,20 @@ FedCONCUR <- function(...) {
     })
   )))
 
-  # Align study-specific summary statistics to the federated grid
-  aligned.data <- lapply(
+  # Federated test statistic and length-weighted covariance of the
+  # active coordinates; Phi is file-backed when any study is
+  assembled <- .assemblePhi(
     meta.data,
-    .alignAllStudyToMeta,
-    meta.grid = meta_grid
-  )
-
-  if (use.big.memory) {
-
-    unused_files <- .getFBMFiles(meta.data)
-    retained_files <- .getFBMFiles(aligned.data)
-
-    rm(meta.data)
-    gc()
-
-    .removeTempFBMFiles(
-      unused_files,
-      protected_files,
-      retained_files
-    )
-
-  } else {
-
-    rm(meta.data)
-  }
-
-  # Aggregate covariate-adjusted cross-event covariance components
-  cross_meta <- .sumCrossHH(
-    aligned.data,
+    meta_grid,
     use.big.memory = use.big.memory
   )
 
-  if (use.big.memory) {
+  rm(meta.data)
 
-    unused_files <- .getFBMFiles(
-      lapply(aligned.data, `[[`, "DUPDEL")
-    )
+  TSmeta <- assembled$TS
+  Phi <- assembled$Phi
 
-    aligned.data <- lapply(aligned.data, function(x) {
-      x$DUPDEL <- NULL
-      x
-    })
-
-    gc()
-
-    .removeTempFBMFiles(
-      unused_files,
-      protected_files,
-      .getFBMFiles(list(aligned.data, cross_meta))
-    )
-  }
-
-  # Regroup aligned summary statistics by event type
-  meta <- lapply(available_types, function(type) {
-    Filter(
-      Negate(is.null),
-      lapply(aligned.data, `[[`, type)
-    )
-  })
-
-  names(meta) <- available_types
-
-  rm(aligned.data)
-
-  # Aggregate within-event summary statistics
-  for (type in names(meta)) {
-
-    meta[[type]]$meta <- list()
-
-    meta[[type]] <- .computeTSMeta(
-      meta[[type]],
-      meta_grid
-    )
-
-    if (use.big.memory) {
-      unused_files <- .getFBMFiles(meta[[type]])
-    }
-
-    meta[[type]] <- .sumHAHA(
-      meta[[type]],
-      use.big.memory = use.big.memory
-    )
-
-    meta[[type]] <- .sumHAHB(
-      meta[[type]],
-      use.big.memory = use.big.memory
-    )
-
-    meta[[type]] <- .sumHBHB(
-      meta[[type]],
-      use.big.memory = use.big.memory
-    )
-
-    meta[[type]] <- .rmStudies(meta[[type]])
-
-    if (use.big.memory) {
-
-      gc()
-
-      .removeTempFBMFiles(
-        unused_files,
-        protected_files,
-        .getFBMFiles(list(meta, cross_meta))
-      )
-    }
-  }
-
-  # Sum event-specific test statistics
-  TSmeta <- sum(vapply(
-    meta,
-    function(x) x$meta$TS,
-    numeric(1)
-  ))
-
-  # Combine covariance blocks only if both types exist
-  if (all(c("DEL", "DUP") %in% names(meta))) {
-
-    combined <- .combineDELDUP(
-      meta$DEL,
-      meta$DUP,
-      cross_meta = cross_meta,
-      use.big.memory = use.big.memory
-    )
-
-  } else {
-
-    combined <- meta[[1L]]
-  }
-
-  if (use.big.memory) {
-
-    unused_files <- .getFBMFiles(
-      list(meta, cross_meta)
-    )
-
-    rm(meta, cross_meta)
-    gc()
-
-    .removeTempFBMFiles(
-      unused_files,
-      protected_files,
-      .getFBMFiles(combined)
-    )
-  }
-
-  Phi <- .combineBlocks(combined$meta, meta_grid)
-
-  if (use.big.memory) {
-
-    unused_files <- .getFBMFiles(combined)
-
-    rm(combined)
-    gc()
-
-    .removeTempFBMFiles(
-      unused_files,
-      protected_files,
-      .getFBMFiles(Phi)
-    )
-  }
+  rm(assembled)
 
   ee_meta <- .eigen(Phi)
 
@@ -707,10 +497,7 @@ FedCONCUR <- function(...) {
     rm(Phi)
     gc()
 
-    .removeTempFBMFiles(
-      unused_files,
-      protected_files
-    )
+    .removeTempFBMFiles(unused_files)
 
   } else {
 

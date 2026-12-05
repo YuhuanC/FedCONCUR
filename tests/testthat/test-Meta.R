@@ -272,126 +272,6 @@ reference_meta_result <- function(studies, event_sets) {
   )
 }
 
-test_that(".computeTSMeta works", {
-
-  grid <- c(100, 150, 250, 400)
-
-  meta.data <- list(
-
-    list(
-      grid = grid,
-      SSA = c(1, 2, 3),
-      SSB = c(0, 1, 2),
-      HAHA = Matrix::Diagonal(3L)
-    ),
-
-    list(
-      grid = grid,
-      SSA = c(2, -1, 1),
-      SSB = c(1, 2, -1),
-      HAHA = Matrix::Diagonal(3L)
-    ),
-
-    meta = list()
-  )
-
-  sum_SSA <- c(3, 1, 4)
-  sum_SSB <- c(1, 3, 1)
-
-  expected_TS <- sum(
-    diff(grid) * (sum_SSA^2 + sum_SSB^2)
-  )
-
-  actual <- .computeTSMeta(
-    meta.data, grid
-  )
-
-  expect_equal(
-    actual$meta$TS,
-    expected_TS
-  )
-
-  for (i in 1:2) {
-
-    expect_null(actual[[i]]$SSA)
-    expect_null(actual[[i]]$SSB)
-
-    expect_identical(
-      actual[[i]]$grid,
-      meta.data[[i]]$grid
-    )
-
-    expect_identical(
-      actual[[i]]$HAHA,
-      meta.data[[i]]$HAHA
-    )
-  }
-
-  # Original study scores are preserved.
-  expect_equal(meta.data[[1L]]$SSA, c(1, 2, 3))
-  expect_equal(meta.data[[2L]]$SSA, c(2, -1, 1))
-})
-
-test_that(".computeTSMeta handles one contributing study", {
-
-  grid <- c(100, 150, 250)
-
-  meta.data <- list(
-
-    list(
-      grid = grid,
-      SSA = c(1, 2),
-      SSB = c(3, 4)
-    ),
-
-    meta = list(existing = 10)
-  )
-
-  expected_TS <- sum(
-    diff(grid) * (c(1, 2)^2 + c(3, 4)^2)
-  )
-
-  actual <- .computeTSMeta(
-    meta.data, grid
-  )
-
-  expect_equal(
-    actual$meta$TS,
-    expected_TS
-  )
-
-  expect_equal(actual$meta$existing, 10)
-
-  expect_null(actual[[1L]]$SSA)
-  expect_null(actual[[1L]]$SSB)
-})
-
-test_that(".computeTSMeta sums scores before squaring", {
-
-  grid <- c(100, 200, 300)
-
-  meta.data <- list(
-
-    list(
-      SSA = c(1, 2),
-      SSB = c(3, 4)
-    ),
-
-    list(
-      SSA = c(-1, -2),
-      SSB = c(-3, -4)
-    ),
-
-    meta = list()
-  )
-
-  actual <- .computeTSMeta(
-    meta.data, grid
-  )
-
-  expect_equal(actual$meta$TS, 0)
-})
-
 # ---- eigendecomposition -----------------------------------------------------
 
 ref_eigen <- function(m) {
@@ -805,7 +685,7 @@ test_that("FedCONCUR FBM results match independent reference", {
     )
 
     input_fbm <- lapply(
-      input, .convertStudyToFBM
+      input, to_fbm_study
     )
 
     expected <- reference_meta_result(
@@ -855,7 +735,7 @@ test_that("FedCONCUR handles mixed Matrix and FBM studies", {
 
       mixed <- input
 
-      mixed[[k]] <- .convertStudyToFBM(
+      mixed[[k]] <- to_fbm_study(
         mixed[[k]]
       )
 
@@ -912,7 +792,7 @@ test_that("FedCONCUR preserves original FBM summary statistics", {
   input <- lapply(studies, `[[`, "stats")
 
   input_fbm <- lapply(
-    input, .convertStudyToFBM
+    input, to_fbm_study
   )
 
   p1 <- do.call(
@@ -1597,3 +1477,4 @@ test_that("FedCONCUR reports its method when the p-value solver fails", {
     "davies in meta.*simulated solver failure"
   )
 })
+

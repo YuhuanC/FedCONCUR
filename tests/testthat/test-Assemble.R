@@ -1,4 +1,227 @@
-# Alignment helpers for the coordinator assembly
+# Assembly of the federated test statistic and covariance matrix
+
+test_that(".assemblePhi matches the individual-level dense reference", {
+
+  d <- make_assembly_studies()
+
+  expected <- reference_assembly(d$studies, d$meta)
+
+  actual <- .assemblePhi(d$studies, d$meta)
+
+  expect_true(is.matrix(actual$Phi))
+  expect_type(actual$Phi, "double")
+
+  expect_equal(actual$TS, expected$TS, tolerance = 1e-10)
+
+  expect_equal(dim(actual$Phi), dim(expected$Phi))
+
+  expect_equal(actual$Phi, expected$Phi, tolerance = 1e-10)
+
+  expect_true(isSymmetric(actual$Phi))
+
+  # Inactive fragments were dropped: fewer rows than 4 x L_meta
+  expect_lt(nrow(actual$Phi), 4L * (length(d$meta) - 1L))
+})
+
+
+test_that(".assemblePhi handles studies lacking an event type", {
+
+  scenarios <- list(
+    one_study_del_only = list(c("DEL", "DUP"), "DEL"),
+    one_study_dup_only = list("DUP", c("DEL", "DUP")),
+    dup_everywhere = list("DUP", "DUP"),
+    del_everywhere = list("DEL", "DEL")
+  )
+
+  for (nm in names(scenarios)) {
+
+    d <- make_assembly_studies(seed = 3, types = scenarios[[nm]])
+
+    expected <- reference_assembly(d$studies, d$meta)
+
+    actual <- .assemblePhi(d$studies, d$meta)
+
+    expect_equal(actual$TS, expected$TS, tolerance = 1e-10, info = nm)
+
+    expect_equal(actual$Phi, expected$Phi, tolerance = 1e-10, info = nm)
+  }
+})
+
+
+test_that(".assemblePhi with file-backed studies matches the in-memory result", {
+
+  skip_if_not_installed("bigstatsr")
+
+  for (types in list(list(c("DEL", "DUP"), c("DEL", "DUP")),
+                     list(c("DEL", "DUP"), "DEL"),
+                     list("DUP", "DUP"))) {
+
+    d <- make_assembly_studies(seed = 5, types = types)
+
+    expected <- .assemblePhi(d$studies, d$meta)
+
+    studies_fbm <- lapply(d$studies, to_fbm_study)
+
+    before <- bk_files()
+
+    actual <- .assemblePhi(studies_fbm, d$meta, use.big.memory = TRUE)
+
+    expect_true(inherits(actual$Phi, "FBM"))
+
+    expect_equal(actual$TS, expected$TS, tolerance = 1e-12)
+
+    expect_equal(
+      actual$Phi[, , drop = FALSE],
+      expected$Phi,
+      tolerance = 1e-12
+    )
+
+    # The only new backing file is Phi's, and it lives in tempdir()
+    created <- setdiff(bk_files(), before)
+
+    expect_equal(
+      normalizePath(created, winslash = "/"),
+      normalizePath(actual$Phi$backingfile, winslash = "/")
+    )
+
+    # Study FBMs are untouched
+    for (s in seq_along(d$studies)) {
+      for (type in intersect(c("DEL", "DUP", "DUPDEL"), names(d$studies[[s]]))) {
+        for (nm in setdiff(names(d$studies[[s]][[type]]), c("grid", "SSA", "SSB"))) {
+          expect_equal(
+            studies_fbm[[s]][[type]][[nm]][, , drop = FALSE],
+            as.matrix(d$studies[[s]][[type]][[nm]])
+          )
+        }
+      }
+    }
+
+    phi_file <- actual$Phi$backingfile
+    rm(actual, studies_fbm)
+    gc()
+    .removeTempFBMFiles(phi_file)
+  }
+})
+
+
+test_that(".assemblePhi accepts a mixture of sparse, dense and file-backed studies", {
+
+  skip_if_not_installed("bigstatsr")
+
+  d <- make_assembly_studies(seed = 8)
+
+  expected <- .assemblePhi(d$studies, d$meta)
+
+  densify <- function(study) {
+    for (type in intersect(c("DEL", "DUP", "DUPDEL"), names(study))) {
+      study[[type]] <- lapply(study[[type]], function(x) {
+        if (inherits(x, "Matrix")) as.matrix(x) else x
+      })
+    }
+    study
+  }
+
+  mixed <- list(to_fbm_study(d$studies[[1L]]), densify(d$studies[[2L]]))
+
+  # In-memory Phi from mixed inputs
+  actual <- .assemblePhi(mixed, d$meta)
+  expect_true(is.matrix(actual$Phi))
+  expect_equal(actual$Phi, expected$Phi, tolerance = 1e-12)
+
+  # File-backed Phi from mixed inputs
+  actual <- .assemblePhi(mixed, d$meta, use.big.memory = TRUE)
+  expect_true(inherits(actual$Phi, "FBM"))
+  expect_equal(actual$Phi[, , drop = FALSE], expected$Phi, tolerance = 1e-12)
+
+  phi_file <- actual$Phi$backingfile
+  rm(actual, mixed)
+  gc()
+  .removeTempFBMFiles(phi_file)
+})
+
+
+test_that(".assemblePhi applies the zero threshold after weighting", {
+
+  grid <- c(100, 200, 300, 400)
+  zero <- Matrix::Matrix(0, 3L, 3L, sparse = TRUE)
+  zero_x <- Matrix::Matrix(0, 3L, 2L, sparse = TRUE)
+
+  study <- list(
+    DEL = list(
+      grid = grid,
+      SSA = c(1, 2, 3),
+      SSB = c(0, 0, 0),
+      HAHA = Matrix::Diagonal(x = c(1, 1e-18, 1e-16)),
+      HAHB = zero,
+      HBHB = zero,
+      HAX = zero_x,
+      HBX = zero_x
+    )
+  )
+
+  actual <- .assemblePhi(list(study, study), grid)
+
+  # weighted variances 2 * c(100, 1e-16, 1e-14): the middle one is dropped
+  expect_equal(
+    actual$Phi,
+    diag(c(200, 2e-14)),
+    tolerance = 1e-15
+  )
+
+  expect_equal(actual$TS, sum(100 * (2 * c(1, 2, 3))^2))
+
+  # a looser tolerance drops the third coordinate as well
+  expect_equal(
+    .assemblePhi(list(study, study), grid, tol = 1e-12)$Phi,
+    matrix(200, 1L, 1L)
+  )
+})
+
+
+test_that(".assemblePhi rejects all-zero covariance components", {
+
+  grid <- c(100, 200, 300)
+  zero <- Matrix::Matrix(0, 2L, 2L, sparse = TRUE)
+  zero_x <- Matrix::Matrix(0, 2L, 1L, sparse = TRUE)
+
+  study <- list(
+    DUP = list(
+      grid = grid, SSA = c(0, 0), SSB = c(0, 0),
+      HAHA = zero, HAHB = zero, HBHB = zero,
+      HAX = zero_x, HBX = zero_x
+    )
+  )
+
+  expect_error(
+    .assemblePhi(list(study, study), grid),
+    "All covariance components are numerically zero"
+  )
+
+  skip_if_not_installed("bigstatsr")
+
+  before <- bk_files()
+
+  expect_error(
+    .assemblePhi(list(study, study), grid, use.big.memory = TRUE),
+    "All covariance components are numerically zero"
+  )
+
+  expect_setequal(bk_files(), before)
+})
+
+
+test_that(".assemblePhi requires DEL and DUP of a study to share a grid", {
+
+  d <- make_assembly_studies()
+
+  d$studies[[1L]]$DUP$grid[2L] <- d$studies[[1L]]$DUP$grid[2L] + 1
+
+  expect_error(
+    .assemblePhi(d$studies, d$meta),
+    "DEL and DUP must share the same study-specific grid"
+  )
+})
+
 
 test_that(".gridMap maps every common fragment to its parent", {
 
@@ -158,4 +381,26 @@ test_that(".hasFBM detects FBMs in all event types", {
 
   expect_true(.hasFBM(to_fbm_study(study["DEL"])))
   expect_true(.hasFBM(to_fbm_study(study)))
+})
+
+
+test_that("FedCONCUR gives the same p-values from in-memory and file-backed studies", {
+
+  skip_if_not_installed("bigstatsr")
+
+  d <- make_assembly_studies(seed = 11)
+
+  expected <- FedCONCUR(d$studies[[1L]], d$studies[[2L]])
+
+  study_fbm <- to_fbm_study(d$studies[[1L]])
+
+  before <- bk_files()
+
+  actual <- FedCONCUR(study_fbm, d$studies[[2L]])
+
+  expect_equal(actual, expected, tolerance = 1e-8)
+
+  # Phi's temporary backing file was removed; the study's own remain
+  gc()
+  expect_setequal(setdiff(bk_files(), before), character(0))
 })
