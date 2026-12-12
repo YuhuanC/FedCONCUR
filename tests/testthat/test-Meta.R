@@ -1468,7 +1468,7 @@ test_that("FedCONCUR reports its method when the p-value solver fails", {
   ))
 
   local_mocked_bindings(
-    davies = function(...) stop("simulated solver failure"),
+    .davies = function(...) stop("simulated solver failure"),
     .package = "FedCONCUR"
   )
 

@@ -179,6 +179,10 @@
   max(rel.tol * max(abs(lambda)), abs.tol)
 }
 
+.davies <- function(...) {
+  davies(...)
+}
+
 #' Calculated Davies and Liu P-values
 #'
 #' @noRd
@@ -217,7 +221,7 @@
 
   if (length(lambda) == 0L) stop("all eigenvalues are 0", call. = FALSE)
 
-  pv_davies <- tryCatch(davies(q, lambda = lambda)$Qq,
+  pv_davies <- tryCatch(.davies(q, lambda = lambda)$Qq,
                         error = function(e) {
                           stop("unable to complete davies in ", method, "\n\t",
                                e$message, call. = FALSE)
